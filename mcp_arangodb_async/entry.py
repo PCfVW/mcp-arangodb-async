@@ -40,6 +40,8 @@ from .multi_db_manager import MultiDatabaseConnectionManager
 from .config_loader import ConfigFileLoader
 from .db_resolver import resolve_database
 from .session_utils import extract_session_id
+from .errors import ErrorCode, ToolFailure, classify_exception, failure_fields
+from .recovery.finalize import finalize, is_service_failure
 
 # Module-level variable to store config file path (set by main() before server starts)
 _config_file_path: Optional[str] = None
@@ -170,7 +172,7 @@ async def server_lifespan(server: Server) -> AsyncIterator[Dict[str, Any]]:
     Initializes:
     - ConfigFileLoader: Load database configurations from YAML/env vars
     - MultiDatabaseConnectionManager: Manage connections to multiple databases
-    - SessionState: Per-session state for focused database and workflows
+    - SessionState: Per-session state for the focused database
 
     Stores all components in lifespan_context for access in call_tool().
     """
@@ -293,7 +295,8 @@ async def handle_list_tools() -> List[types.Tool]:
     """Generate tool list from registry.
 
     Dynamically builds the MCP tool list from TOOL_REGISTRY, ensuring
-    consistency between tool metadata and handler dispatch.
+    consistency between tool metadata and handler dispatch. The list is static:
+    it does not vary per connection or as a side effect of other requests.
 
     Returns:
         List of MCP Tool objects with name, description, and input schema
@@ -308,12 +311,6 @@ async def handle_list_tools() -> List[types.Tool]:
         for reg in TOOL_REGISTRY.values()
     ]
 
-    # Compatibility: during pytest integration tests, expect baseline 7 tools.
-    # Respect explicit override via MCP_COMPAT_TOOLSET=full to test the full set.
-    compat = os.getenv("MCP_COMPAT_TOOLSET")
-    if compat == "baseline" or (compat is None and os.getenv("PYTEST_CURRENT_TEST")):
-        # Return first 7 tools in registry order
-        return tools[:7]
     return tools
 
 
@@ -400,7 +397,71 @@ async def _invoke_handler(
 
 @server.call_tool()
 async def call_tool(name: str, arguments: Dict[str, Any]) -> List[types.Content]:
-    """Execute a tool by dispatching to its registered handler.
+    """Execute a tool and return exactly one JSON text block.
+
+    The single tail of the server: whatever ``_dispatch_tool`` produced passes
+    through ``finalize`` once (additive ``recovery`` for failures carrying a
+    ``code``) and is serialised once.
+    """
+    data = finalize(await _dispatch_tool(name, arguments), name)
+    await _notify_service_failure(name, data)
+    try:
+        return _json_content(data)
+    except Exception as e:  # unserialisable handler result
+        logging.getLogger("mcp_arangodb_async.entry").exception(
+            "Error executing tool '%s'", name
+        )
+        failure = finalize({"error": str(e), "tool": name, **_failure_of(e)}, name)
+        await _notify_service_failure(name, failure)
+        return _json_content(failure)
+
+
+async def _notify_service_failure(name: str, data: Any) -> None:
+    """Send one error-level MCP log notification when ``data`` is a service failure.
+
+    Out of band: the response itself is unchanged (``isError`` stays False). The
+    trigger is the same ``is_service_failure`` condition that puts ``alert`` in
+    the response, so there is exactly one notification per service-severity
+    response and none for usage or server severity.
+
+    Notes, not guarantees: a failing service can make the call that precedes
+    this one take roughly 18-30 s (connection timeouts), so the notification
+    arrives after that delay; and whether a host displays log notifications is
+    unverified. Best effort: any failure to send is logged and swallowed.
+    """
+    if not is_service_failure(data):
+        return
+    try:
+        session = getattr(server.request_context, "session", None)
+        if session is None:
+            return
+        await session.send_log_message(
+            level="error",
+            data={
+                "alert": data.get("alert"),
+                "tool": name,
+                "code": data.get("code"),
+                "error": data.get("error"),
+            },
+            logger="mcp_arangodb_async.service",
+        )
+    except Exception as log_err:  # noqa: BLE001 - never alter the response
+        logging.getLogger("mcp_arangodb_async.entry").debug(
+            "Failed to send MCP log notification: %s", log_err
+        )
+
+
+def _failure_of(exc: BaseException, phase: Optional[str] = None) -> Dict[str, Any]:
+    """Classification fields; a raising classifier degrades to internal.unexpected (C8)."""
+    try:
+        return failure_fields(classify_exception(exc, phase=phase))
+    except Exception:  # noqa: BLE001
+        logging.getLogger("mcp_arangodb_async.entry").exception("classification failed")
+        return failure_fields(ErrorCode.INTERNAL_UNEXPECTED)
+
+
+async def _dispatch_tool(name: str, arguments: Dict[str, Any]) -> Any:
+    """Dispatch a tool by its registered handler; returns the response data.
 
     Implements multi-tenancy support with:
     - Implicit session creation on first tool call
@@ -431,14 +492,14 @@ async def call_tool(name: str, arguments: Dict[str, Any]) -> List[types.Content]
     # Look up tool in registry
     tool_reg = TOOL_REGISTRY.get(name)
     if tool_reg is None:
-        return _json_content({"error": f"Unknown tool: {name}"})
+        return {"error": f"Unknown tool: {name}"}
 
     # Validate incoming arguments strictly via Pydantic
     try:
         parsed = tool_reg.model(**(arguments or {}))
         validated_args: Dict[str, Any] = parsed.model_dump(exclude_none=True)
     except ValidationError as ve:
-        return _json_content(
+        return (
             {
                 "error": "ValidationError",
                 "tool": name,
@@ -469,22 +530,24 @@ async def call_tool(name: str, arguments: Dict[str, Any]) -> List[types.Content]
         except KeyError as e:
             logger.error(f"Database not configured: {target_db_key}")
             configured_dbs = db_manager.get_configured_databases()
-            return _json_content(
+            return (
                 {
                     "database": target_db_key,
                     "error": "Target database not configured.",
                     "available databases": list(configured_dbs.keys()),
                     "tool": name,
+                    **failure_fields(ErrorCode.DB_TARGET_INVALID),
                 }
             )
         except Exception as e:
             logger.error(f"Failed to get database connection: {e}")
-            return _json_content(
+            return (
                 {
                     "error": "Failed to get database connection",
                     "database": target_db_key,
                     "tool": name,
                     "details": str(e),
+                    **_failure_of(e, phase="connect"),
                 }
             )
 
@@ -493,7 +556,10 @@ async def call_tool(name: str, arguments: Dict[str, Any]) -> List[types.Content]
         try:
             # Use the same resolver and connection manager as normal tool execution
             if not session_state or not db_manager or not config_loader:
-                raise Exception("Multi-database components not available")
+                raise ToolFailure(
+                    ErrorCode.SERVER_COMPONENT_UNAVAILABLE,
+                    "Multi-database components not available",
+                )
             
             # Resolve database using same logic as above
             if target_db_key is None:
@@ -515,38 +581,17 @@ async def call_tool(name: str, arguments: Dict[str, Any]) -> List[types.Content]
                 "Lazy DB connect failed; returning Database unavailable", exc_info=True
             )
 
-            # Send MCP log notification to client (if session available)
-            if ctx and hasattr(ctx, "session") and ctx.session:
-                try:
-                    await ctx.session.send_log_message(
-                        level="error",
-                        data={
-                            "error": "Database unavailable",
-                            "message": "ArangoDB connection could not be established",
-                            "tool": name,
-                            "suggestion": "Please ensure ArangoDB is running and accessible",
-                            "config": {
-                                "url": os.getenv("ARANGO_URL", "http://localhost:8529"),
-                                "database": os.getenv("ARANGO_DB", "_system"),
-                            },
-                            "exception": str(e),
-                        },
-                        logger="mcp_arangodb_async.database",
-                    )
-                except Exception as log_err:
-                    logger.debug(f"Failed to send MCP log notification: {log_err}")
-
-            return _json_content(
+            return (
                 {
                     "error": "Database unavailable",
                     "tool": name,
                     "hint": "Ensure ArangoDB is reachable or check ARANGO_* environment variables.",
+                    **_failure_of(e, phase="connect"),
                 }
             )
 
-    # Inject session context for pattern handlers that need per-session state
-    # This enables migration from global variables to SessionState
-    # Also includes db_manager and config_loader for multi-tenancy tools
+    # Inject session context for handlers that need per-session state
+    # (multi-tenancy tools: focused database, db_manager, config_loader)
     validated_args["_session_context"] = {
         "session_state": session_state,
         "session_id": session_id,
@@ -557,18 +602,14 @@ async def call_tool(name: str, arguments: Dict[str, Any]) -> List[types.Content]
     # Dispatch to handler via registry (O(1) lookup)
     try:
         result = await _invoke_handler(tool_reg.handler, db, validated_args)
-
-        # Track tool usage in session state
-        if session_state:
-            session_state.track_tool_usage(session_id, name)
-
-        return _json_content(result)
+        return result
     except Exception as e:
         logger.exception("Error executing tool '%s'", name)
-        return _json_content(
+        return (
             {
                 "error": str(e),
                 "tool": name,
+                **_failure_of(e),
             }
         )
 
@@ -649,8 +690,9 @@ async def run_stdio() -> None:
             write_stream,
             InitializationOptions(
                 server_name="mcp-arangodb-async",
-                server_version="0.5.4",
+                server_version="0.6.0",
                 capabilities=server.get_capabilities(
+                    # The tool list is static, so tools.listChanged is not advertised.
                     notification_options=NotificationOptions(),
                     experimental_capabilities={},
                 ),

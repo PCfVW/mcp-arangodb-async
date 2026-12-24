@@ -11,6 +11,11 @@ venv/
 .env/
 .env-*
 
+# --- uv ---
+# The dev environment is resolved from pyproject.toml's [dev] extra, not from a
+# committed lockfile; this is a published library with deliberately ranged pins.
+uv.lock
+
 # --- Build / packaging ---
 build/
 dist/

@@ -102,6 +102,15 @@ from .graph_backup import (
     validate_graph_integrity,
     calculate_graph_statistics,
 )
+from .error_handling import handle_errors
+from .errors import (
+    ErrorCode,
+    ToolFailure,
+    coded_item,
+    failure_fields,
+    item_fields,
+    with_batch_severity,
+)
 from .tool_registry import register_tool, TOOL_REGISTRY
 from .tools import (
     ARANGO_QUERY,
@@ -138,17 +147,6 @@ from .tools import (
     ARANGO_VALIDATE_GRAPH_INTEGRITY,
     ARANGO_GRAPH_STATISTICS,
     ARANGO_DATABASE_STATUS,
-    # Pattern 1: Progressive Tool Discovery
-    ARANGO_SEARCH_TOOLS,
-    ARANGO_LIST_TOOLS_BY_CATEGORY,
-    # Pattern 2: Workflow Switching
-    ARANGO_SWITCH_WORKFLOW,
-    ARANGO_GET_ACTIVE_WORKFLOW,
-    ARANGO_LIST_WORKFLOWS,
-    # Pattern 3: Tool Unloading
-    ARANGO_ADVANCE_WORKFLOW_STAGE,
-    ARANGO_GET_TOOL_USAGE_STATS,
-    ARANGO_UNLOAD_TOOLS,
     # Multi-Tenancy Tools
     ARANGO_SET_FOCUSED_DATABASE,
     ARANGO_GET_FOCUSED_DATABASE,
@@ -158,85 +156,6 @@ from .tools import (
 
 # Configure logger for handlers
 logger = logging.getLogger(__name__)
-
-
-def handle_errors(func):
-    """Decorator to standardize error handling across all handlers.
-
-    This decorator accommodates the dual signature pattern used in the codebase:
-
-    1. Standard handlers: func(db: StandardDatabase, args: Dict[str, Any])
-       - Most handlers expect args to be provided
-       - Used for operations that require parameters
-
-    2. Parameter-less handlers: func(db: StandardDatabase, args: Optional[Dict[str, Any]] = None)
-       - Currently only handle_list_collections uses this pattern
-       - Used for operations that don't require parameters (semantic correctness)
-       - Supports direct Python usage: handle_list_collections(db) without args
-
-    The decorator checks if args is None and calls the appropriate signature:
-    - If args is None: calls func(db) for parameter-less operations
-    - If args is provided: calls func(db, args) for standard operations
-
-    This enables the same handler to work in both:
-    - MCP context: where args is always a validated dictionary from Pydantic models
-    - Direct Python usage: where args might be None for parameter-less operations
-
-    The _invoke_handler function in entry.py provides additional signature detection
-    for test compatibility, but this decorator handles the core dual signature support.
-    
-    Supports both synchronous and asynchronous handlers.
-    """
-    import asyncio
-    from functools import wraps
-
-    # Common error handling logic
-    def handle_exception(e: Exception, func_name: str) -> Dict[str, Any]:
-        if isinstance(e, KeyError):
-            logger.error(f"Missing required parameter in {func_name}: {e}")
-            return {
-                "error": f"Missing required parameter: {str(e)}",
-                "type": "KeyError",
-            }
-        elif isinstance(e, ArangoError):
-            logger.error(f"ArangoDB error in {func_name}: {e}")
-            return {
-                "error": f"Database operation failed: {str(e)}",
-                "type": "ArangoError",
-            }
-        else:
-            logger.exception(f"Unexpected error in {func_name}")
-            return {"error": f"Operation failed: {str(e)}", "type": type(e).__name__}
-
-    # Check if the function is async
-    if asyncio.iscoroutinefunction(func):
-        @wraps(func)
-        async def async_wrapper(
-            db: StandardDatabase, args: Optional[Dict[str, Any]] = None
-        ) -> Dict[str, Any]:
-            try:
-                if args is None:
-                    return await func(db)
-                else:
-                    return await func(db, args)
-            except Exception as e:
-                return handle_exception(e, func.__name__)
-        
-        return async_wrapper
-    else:
-        @wraps(func)
-        def sync_wrapper(
-            db: StandardDatabase, args: Optional[Dict[str, Any]] = None
-        ) -> Dict[str, Any]:
-            try:
-                if args is None:
-                    return func(db)
-                else:
-                    return func(db, args)
-            except Exception as e:
-                return handle_exception(e, func.__name__)
-        
-        return sync_wrapper
 
 
 @contextmanager
@@ -285,17 +204,6 @@ from .models import (
     ValidateGraphIntegrityArgs,
     GraphStatisticsArgs,
     ArangoDatabaseStatusArgs,
-    # Pattern 1: Progressive Tool Discovery
-    SearchToolsArgs,
-    ListToolsByCategoryArgs,
-    # Pattern 2: Workflow Switching
-    SwitchWorkflowArgs,
-    GetActiveWorkflowArgs,
-    ListWorkflowsArgs,
-    # Pattern 3: Tool Unloading
-    AdvanceWorkflowStageArgs,
-    GetToolUsageStatsArgs,
-    UnloadToolsArgs,
     # Multi-Tenancy Tools
     SetFocusedDatabaseArgs,
     GetFocusedDatabaseArgs,
@@ -371,7 +279,7 @@ def handle_list_collections(
 @handle_errors
 @register_tool(
     name=ARANGO_INSERT,
-    description="Insert a document into a collection.",
+    description="Insert a document into a collection. Stored schemas (arango_create_schema) are not enforced on insert; only arango_validate_document checks them.",
     model=InsertArgs,
 )
 def handle_insert(db: StandardDatabase, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -401,6 +309,7 @@ def handle_insert(db: StandardDatabase, args: Dict[str, Any]) -> Dict[str, Any]:
         return {
             "error": f"Collection '{collection_name}' does not exist",
             "type": "CollectionNotFound",
+            **failure_fields(ErrorCode.COLLECTION_NOT_FOUND),
         }
 
     col = db.collection(collection_name)
@@ -445,6 +354,7 @@ def handle_update(db: StandardDatabase, args: Dict[str, Any]) -> Dict[str, Any]:
         return {
             "error": f"Collection '{collection_name}' does not exist",
             "type": "CollectionNotFound",
+            **failure_fields(ErrorCode.COLLECTION_NOT_FOUND),
         }
 
     col = db.collection(collection_name)
@@ -489,6 +399,7 @@ def handle_remove(db: StandardDatabase, args: Dict[str, Any]) -> Dict[str, Any]:
         return {
             "error": f"Collection '{collection_name}' does not exist",
             "type": "CollectionNotFound",
+            **failure_fields(ErrorCode.COLLECTION_NOT_FOUND),
         }
 
     col = db.collection(collection_name)
@@ -503,7 +414,7 @@ def handle_remove(db: StandardDatabase, args: Dict[str, Any]) -> Dict[str, Any]:
 @handle_errors
 @register_tool(
     name=ARANGO_CREATE_COLLECTION,
-    description="Create a collection (document or edge).",
+    description="Create a collection (document or edge), or get it if the name exists. An existing collection is returned as-is, even if its type differs from the requested one.",
     model=CreateCollectionArgs,
 )
 def handle_create_collection(
@@ -731,8 +642,9 @@ def handle_delete_index(db: StandardDatabase, args: Dict[str, Any]) -> Dict[str,
                 index_id = ix.get("id")
                 break
         else:
-            raise ValueError(
-                f"Index with name '{id_or_name}' not found in collection '{collection}'"
+            raise ToolFailure(
+                ErrorCode.INDEX_NOT_FOUND,
+                f"Index with name '{id_or_name}' not found in collection '{collection}'",
             )
 
     # If the id did not include a slash, prepend collection name
@@ -808,7 +720,7 @@ def _analyze_query_for_indexes(
 @handle_errors
 @register_tool(
     name=ARANGO_VALIDATE_REFERENCES,
-    description="Validate that documents in a collection have valid references in specified fields.",
+    description="Validate that documents in a collection have valid references in specified fields. WARNING: fix_invalid=true DELETES every document with an invalid reference (destructive, irreversible).",
     model=ValidateReferencesArgs,
 )
 def handle_validate_references(
@@ -843,11 +755,19 @@ def handle_validate_references(
     cursor = db.aql.execute(validation_query)
     with safe_cursor(cursor):
         invalid_docs = list(cursor)
+    # Output consistency: each problem carries the same code/severity/error that
+    # insert_with_validation emits for the same condition (additive; old keys kept).
+    problem = {**coded_item(ErrorCode.DOCUMENT_INVALID_REFERENCES), "error": "Invalid references"}
+    shown = [{**d, **problem} if isinstance(d, dict) else d for d in invalid_docs[:100]]
     result: Dict[str, Any] = {
         "total_checked": collection.count() if hasattr(collection, "count") else None,
-        "invalid_count": len(invalid_docs),
-        "invalid_documents": invalid_docs[:100],
+        "invalid_count": len(invalid_docs),  # total found, not capped
+        "invalid_documents": shown,
         "validation_passed": len(invalid_docs) == 0,
+        "valid": len(invalid_docs) == 0,
+        "error_count": len(invalid_docs),
+        "returned_count": len(shown),
+        "truncated": len(invalid_docs) > len(shown),
     }
     if args.get("fix_invalid") and invalid_docs:
         keys_to_remove = [doc["_key"] for doc in invalid_docs]
@@ -894,7 +814,11 @@ def handle_insert_with_validation(
         """
         invalid = list(db.aql.execute(validation_query, bind_vars=bind_vars))[0]
         if invalid:
-            return {"error": "Invalid references", "invalid_references": invalid}
+            return {
+                "error": "Invalid references",
+                "invalid_references": invalid,
+                **failure_fields(ErrorCode.DOCUMENT_INVALID_REFERENCES),
+            }
     col = db.collection(args["collection"])
     result = col.insert(args["document"])
     return {
@@ -907,7 +831,7 @@ def handle_insert_with_validation(
 @handle_errors
 @register_tool(
     name=ARANGO_BULK_INSERT,
-    description="Bulk insert documents with batching and basic error handling.",
+    description="Bulk insert documents with batching and basic error handling. Stored schemas are not enforced on insert; validate_refs is currently a no-op.",
     model=BulkInsertArgs,
 )
 def handle_bulk_insert(db: StandardDatabase, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -950,7 +874,7 @@ def handle_bulk_insert(db: StandardDatabase, args: Dict[str, Any]) -> Dict[str, 
         except Exception as e:
             results["error_count"] += len(batch)
             results["errors"].append(
-                {"batch_start": i, "batch_size": len(batch), "error": str(e)}
+                {"batch_start": i, "batch_size": len(batch), "error": str(e), **item_fields(e)}
             )
             if on_error == "stop":
                 break
@@ -961,14 +885,14 @@ def handle_bulk_insert(db: StandardDatabase, args: Dict[str, Any]) -> Dict[str, 
         if results["total_documents"]
         else 0
     )
-    return results
+    return with_batch_severity(results, [e["code"] for e in results["errors"]])
 
 
 # Schema management handlers
 @handle_errors
 @register_tool(
     name=ARANGO_CREATE_SCHEMA,
-    description="Create or update a named JSON Schema for a collection.",
+    description="Create or update a named JSON Schema for a collection. The schema is checked only by arango_validate_document; inserts (arango_insert, arango_bulk_insert) do not enforce it.",
     model=CreateSchemaArgs,
 )
 def handle_create_schema(db: StandardDatabase, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -1048,13 +972,14 @@ def handle_validate_document(
             raise ValueError("Either 'schema' or 'schema_name' must be provided")
         key = f"{collection}:{schema_name}"
         if not db.has_collection("mcp_schemas"):
-            raise ValueError(
-                "No stored schemas found (collection 'mcp_schemas' missing)"
+            raise ToolFailure(
+                ErrorCode.SCHEMA_NOT_FOUND,
+                "No stored schemas found (collection 'mcp_schemas' missing)",
             )
         col = db.collection("mcp_schemas")
         stored = col.get(key)
         if not stored:
-            raise ValueError(f"Stored schema not found: {key}")
+            raise ToolFailure(ErrorCode.SCHEMA_NOT_FOUND, f"Stored schema not found: {key}")
         schema = stored.get("schema")
     try:
         validator = Draft7Validator(schema)
@@ -1067,13 +992,28 @@ def handle_validate_document(
                         "message": e.message,
                         "path": list(e.path),
                         "validator": e.validator,
+                        # additive: canonical message key plus a per-problem code
+                        "error": e.message,
+                        **coded_item(ErrorCode.DOCUMENT_SCHEMA_VIOLATION),
                     }
                     for e in errors
                 ],
+                "error_count": len(errors),
             }
+        # unchanged: an existing test pins the clean result to exactly {"valid": True}
         return {"valid": True}
     except JSONSchemaValidationError as e:
-        return {"valid": False, "errors": [{"message": str(e)}]}
+        return {
+            "valid": False,
+            "errors": [
+                {
+                    "message": str(e),
+                    "error": str(e),
+                    **coded_item(ErrorCode.DOCUMENT_SCHEMA_VIOLATION),
+                }
+            ],
+            "error_count": 1,
+        }
 
 
 @handle_errors
@@ -1248,7 +1188,7 @@ def handle_query_profile(db: StandardDatabase, args: Dict[str, Any]) -> Dict[str
 # Graph handlers (Phase 2)
 @register_tool(
     name=ARANGO_CREATE_GRAPH,
-    description="Create a named graph with edge definitions (optionally creating collections).",
+    description="Create a named graph with edge definitions (optionally creating collections), or get it if the name exists. For an existing graph the response echoes the requested edge definitions, not the stored ones.",
     model=CreateGraphArgs,
 )
 @handle_errors
@@ -1575,6 +1515,7 @@ def handle_bulk_update(db: StandardDatabase, args: Dict[str, Any]) -> Dict[str, 
 
     results: Dict[str, Any] = {
         "total_updates": len(updates),
+        "total_documents": len(updates),  # additive: same name as bulk_insert
         "updated_count": 0,
         "error_count": 0,
         "errors": [],
@@ -1598,13 +1539,18 @@ def handle_bulk_update(db: StandardDatabase, args: Dict[str, Any]) -> Dict[str, 
         except Exception as e:
             results["error_count"] += len(batch)
             results["errors"].append(
-                {"batch_start": i, "batch_size": len(batch), "error": str(e)}
+                {"batch_start": i, "batch_size": len(batch), "error": str(e), **item_fields(e)}
             )
             if on_error == "stop":
                 break
             else:
                 continue
-    return results
+    results["success_rate"] = (
+        results["updated_count"] / results["total_documents"]
+        if results["total_documents"]
+        else 0
+    )
+    return with_batch_severity(results, [e["code"] for e in results["errors"]])
 
 
 # Graph Management Handlers (Phase 3 - New Graph Tools)
@@ -1830,11 +1776,13 @@ async def handle_arango_database_status(
                 "total": 0,
                 "connected": 0,
                 "failed": 0,
+                "error_count": 0,
                 "focused_database": None
             },
             "databases": [],
             "session_id": session_id,
-            "error": "Database manager not available"
+            "error": "Database manager not available",
+            **failure_fields(ErrorCode.SERVER_COMPONENT_UNAVAILABLE),
         }
 
     configured_dbs = db_manager.get_configured_databases()
@@ -1863,6 +1811,8 @@ async def handle_arango_database_status(
         except Exception as e:
             db_status["status"] = "error"
             db_status["error"] = str(e)
+            # additive: coded record beside the raw string (connect phase: unclassifiable -> db.unavailable)
+            db_status.update(item_fields(e, "connect"))
             failed_count += 1
 
         databases.append(db_status)
@@ -1872,556 +1822,11 @@ async def handle_arango_database_status(
             "total": len(databases),
             "connected": connected_count,
             "failed": failed_count,
+            "error_count": failed_count,
             "focused_database": focused_db
         },
         "databases": databases,
         "session_id": session_id
-    }
-
-
-# ============================================================================
-# MCP Design Pattern Tools
-# ============================================================================
-
-# Tool category mappings for Progressive Tool Discovery
-TOOL_CATEGORIES = {
-    "core_data": [
-        ARANGO_QUERY, ARANGO_LIST_COLLECTIONS, ARANGO_INSERT,
-        ARANGO_UPDATE, ARANGO_REMOVE, ARANGO_CREATE_COLLECTION, ARANGO_BACKUP
-    ],
-    "indexing": [
-        ARANGO_LIST_INDEXES, ARANGO_CREATE_INDEX, ARANGO_DELETE_INDEX, ARANGO_EXPLAIN_QUERY
-    ],
-    "validation": [
-        ARANGO_VALIDATE_REFERENCES, ARANGO_INSERT_WITH_VALIDATION,
-        ARANGO_BULK_INSERT, ARANGO_BULK_UPDATE
-    ],
-    "schema": [ARANGO_CREATE_SCHEMA, ARANGO_VALIDATE_DOCUMENT],
-    "query": [ARANGO_QUERY_BUILDER, ARANGO_QUERY_PROFILE],
-    "graph_basic": [
-        ARANGO_CREATE_GRAPH, ARANGO_LIST_GRAPHS, ARANGO_ADD_VERTEX_COLLECTION,
-        ARANGO_ADD_EDGE_DEFINITION, ARANGO_ADD_EDGE, ARANGO_TRAVERSE, ARANGO_SHORTEST_PATH
-    ],
-    "graph_advanced": [
-        ARANGO_BACKUP_GRAPH, ARANGO_RESTORE_GRAPH, ARANGO_BACKUP_NAMED_GRAPHS,
-        ARANGO_VALIDATE_GRAPH_INTEGRITY, ARANGO_GRAPH_STATISTICS
-    ],
-    "aliases": [ARANGO_GRAPH_TRAVERSAL, ARANGO_ADD_VERTEX],
-    "health": [ARANGO_DATABASE_STATUS]
-}
-
-
-# Pattern 1: Progressive Tool Discovery
-@handle_errors
-@register_tool(
-    name=ARANGO_SEARCH_TOOLS,
-    description="Search for MCP tools by keywords and categories. Enables progressive tool discovery by returning only relevant tools instead of loading all 34 tools upfront.",
-    model=SearchToolsArgs,
-)
-def handle_search_tools(
-    db: StandardDatabase, args: Dict[str, Any]
-) -> Dict[str, Any]:
-    """Search for tools matching keywords and optional category filters.
-
-    This tool enables Progressive Tool Discovery pattern by allowing AI agents
-    to search for relevant tools on-demand rather than loading all tools upfront.
-
-    Args:
-        db: ArangoDB database instance (not used, but required for handler signature)
-        args: Validated SearchToolsArgs containing keywords, categories, and detail_level
-
-    Returns:
-        Dictionary with matching tools and search metadata
-    """
-    keywords = [kw.lower() for kw in args["keywords"]]
-    categories_filter = args.get("categories")
-    detail_level = args.get("detail_level", "summary")
-
-    # Build list of tools to search
-    tools_to_search = []
-    if categories_filter:
-        for cat in categories_filter:
-            if cat in TOOL_CATEGORIES:
-                tools_to_search.extend(TOOL_CATEGORIES[cat])
-    else:
-        # Search all tools
-        tools_to_search = list(TOOL_REGISTRY.keys())
-
-    # Search for matching tools
-    matches = []
-    for tool_name in tools_to_search:
-        if tool_name not in TOOL_REGISTRY:
-            continue
-
-        tool_reg = TOOL_REGISTRY[tool_name]
-        search_text = f"{tool_reg.name} {tool_reg.description}".lower()
-
-        # Check if any keyword matches
-        if any(keyword in search_text for keyword in keywords):
-            if detail_level == "name":
-                matches.append({"name": tool_reg.name})
-            elif detail_level == "summary":
-                matches.append({
-                    "name": tool_reg.name,
-                    "description": tool_reg.description
-                })
-            else:  # full
-                matches.append({
-                    "name": tool_reg.name,
-                    "description": tool_reg.description,
-                    "inputSchema": tool_reg.model.model_json_schema()
-                })
-
-    return {
-        "matches": matches,
-        "total_matches": len(matches),
-        "keywords": args["keywords"],
-        "categories_searched": categories_filter or "all",
-        "detail_level": detail_level
-    }
-
-
-@handle_errors
-@register_tool(
-    name=ARANGO_LIST_TOOLS_BY_CATEGORY,
-    description="List all MCP tools organized by category. Useful for understanding tool organization and selecting workflow-specific tool sets.",
-    model=ListToolsByCategoryArgs,
-)
-def handle_list_tools_by_category(
-    db: StandardDatabase, args: Dict[str, Any]
-) -> Dict[str, Any]:
-    """List tools organized by category.
-
-    Args:
-        db: ArangoDB database instance (not used, but required for handler signature)
-        args: Validated ListToolsByCategoryArgs with optional category filter
-
-    Returns:
-        Dictionary with tools organized by category
-    """
-    category_filter = args.get("category")
-
-    if category_filter:
-        # Return single category
-        if category_filter not in TOOL_CATEGORIES:
-            return {
-                "error": f"Unknown category: {category_filter}",
-                "available_categories": list(TOOL_CATEGORIES.keys())
-            }
-
-        return {
-            "category": category_filter,
-            "tools": TOOL_CATEGORIES[category_filter],
-            "tool_count": len(TOOL_CATEGORIES[category_filter])
-        }
-    else:
-        # Return all categories
-        result = {
-            "categories": {},
-            "total_tools": 0
-        }
-
-        for cat_name, tool_list in TOOL_CATEGORIES.items():
-            result["categories"][cat_name] = {
-                "tools": tool_list,
-                "count": len(tool_list)
-            }
-            result["total_tools"] += len(tool_list)
-
-        return result
-
-
-# Pattern 2: Workflow Switching
-# Define workflow contexts
-WORKFLOW_CONTEXTS = {
-    "baseline": {
-        "description": "Minimal CRUD operations for basic database interaction",
-        "tools": [
-            ARANGO_QUERY, ARANGO_LIST_COLLECTIONS, ARANGO_INSERT,
-            ARANGO_UPDATE, ARANGO_REMOVE, ARANGO_CREATE_COLLECTION, ARANGO_BACKUP
-        ]
-    },
-    "data_analysis": {
-        "description": "Query optimization and performance analysis",
-        "tools": [
-            ARANGO_QUERY, ARANGO_LIST_COLLECTIONS, ARANGO_EXPLAIN_QUERY,
-            ARANGO_QUERY_BUILDER, ARANGO_QUERY_PROFILE, ARANGO_LIST_INDEXES,
-            ARANGO_DATABASE_STATUS
-        ]
-    },
-    "graph_modeling": {
-        "description": "Graph creation, traversal, and analysis",
-        "tools": [
-            ARANGO_CREATE_GRAPH, ARANGO_LIST_GRAPHS, ARANGO_ADD_VERTEX_COLLECTION,
-            ARANGO_ADD_EDGE_DEFINITION, ARANGO_ADD_EDGE, ARANGO_TRAVERSE,
-            ARANGO_SHORTEST_PATH, ARANGO_GRAPH_STATISTICS,
-            ARANGO_VALIDATE_GRAPH_INTEGRITY, ARANGO_QUERY
-        ]
-    },
-    "bulk_operations": {
-        "description": "Batch processing and bulk data operations",
-        "tools": [
-            ARANGO_BULK_INSERT, ARANGO_BULK_UPDATE, ARANGO_INSERT_WITH_VALIDATION,
-            ARANGO_VALIDATE_REFERENCES, ARANGO_LIST_COLLECTIONS, ARANGO_QUERY
-        ]
-    },
-    "schema_validation": {
-        "description": "Data integrity and schema management",
-        "tools": [
-            ARANGO_CREATE_SCHEMA, ARANGO_VALIDATE_DOCUMENT,
-            ARANGO_INSERT_WITH_VALIDATION, ARANGO_VALIDATE_REFERENCES,
-            ARANGO_VALIDATE_GRAPH_INTEGRITY, ARANGO_QUERY
-        ]
-    },
-    "full": {
-        "description": "All available tools (fallback for complex workflows)",
-        "tools": list(TOOL_REGISTRY.keys())
-    }
-}
-
-def _get_session_context(args: Dict[str, Any]) -> tuple:
-    """Extract session context from args if available.
-
-    Args:
-        args: Handler arguments dictionary
-
-    Returns:
-        Tuple of (session_state, session_id) - session_state may be None
-    """
-    session_ctx = args.pop("_session_context", {})
-    session_state = session_ctx.get("session_state")
-    session_id = session_ctx.get("session_id", "stdio")
-    return session_state, session_id
-
-
-@handle_errors
-@register_tool(
-    name=ARANGO_SWITCH_WORKFLOW,
-    description="Switch to a different workflow context with a predefined set of tools. Enables Workflow Switching pattern for workflow-specific tool sets.",
-    model=SwitchWorkflowArgs,
-)
-async def handle_switch_workflow(
-    db: StandardDatabase, args: Dict[str, Any]
-) -> Dict[str, Any]:
-    """Switch to a different workflow context.
-
-    This tool enables the Workflow Switching pattern by allowing AI agents to
-    switch between predefined tool sets optimized for specific workflows.
-
-    Uses per-session state via SessionState for multi-tenancy support.
-
-    Args:
-        db: ArangoDB database instance (not used, but required for handler signature)
-        args: Validated SwitchWorkflowArgs containing target context
-
-    Returns:
-        Dictionary with context switch details
-    """
-    # Extract session context for per-session state
-    session_state, session_id = _get_session_context(args)
-
-    new_context = args["context"]
-
-    # Get old context from session state or default
-    if session_state:
-        old_context = session_state.get_active_workflow(session_id) or "baseline"
-    else:
-        old_context = "baseline"
-
-    if new_context not in WORKFLOW_CONTEXTS:
-        return {
-            "error": f"Unknown context: {new_context}",
-            "available_contexts": list(WORKFLOW_CONTEXTS.keys())
-        }
-
-    old_tools = set(WORKFLOW_CONTEXTS[old_context]["tools"])
-    new_tools = set(WORKFLOW_CONTEXTS[new_context]["tools"])
-
-    tools_added = list(new_tools - old_tools)
-    tools_removed = list(old_tools - new_tools)
-
-    # Update session state if available
-    if session_state:
-        await session_state.set_active_workflow(session_id, new_context)
-
-    return {
-        "from_context": old_context,
-        "to_context": new_context,
-        "description": WORKFLOW_CONTEXTS[new_context]["description"],
-        "tools_added": tools_added,
-        "tools_removed": tools_removed,
-        "total_tools": len(new_tools),
-        "active_tools": list(new_tools)
-    }
-
-
-@handle_errors
-@register_tool(
-    name=ARANGO_GET_ACTIVE_WORKFLOW,
-    description="Get the currently active workflow context and its tool set.",
-    model=GetActiveWorkflowArgs,
-)
-def handle_get_active_workflow(
-    db: StandardDatabase, args: Optional[Dict[str, Any]] = None
-) -> Dict[str, Any]:
-    """Get the currently active workflow context.
-
-    Uses per-session state via SessionState for multi-tenancy support.
-
-    Args:
-        db: ArangoDB database instance (not used, but required for handler signature)
-        args: Optional arguments (may contain session context)
-
-    Returns:
-        Dictionary with active context details
-    """
-    # Extract session context for per-session state
-    if args is None:
-        args = {}
-    session_state, session_id = _get_session_context(args)
-
-    # Get active workflow from session state or default
-    if session_state:
-        active_context = session_state.get_active_workflow(session_id) or "baseline"
-    else:
-        active_context = "baseline"
-
-    context_info = WORKFLOW_CONTEXTS[active_context]
-
-    return {
-        "active_context": active_context,
-        "description": context_info["description"],
-        "tools": context_info["tools"],
-        "tool_count": len(context_info["tools"])
-    }
-
-
-@handle_errors
-@register_tool(
-    name=ARANGO_LIST_WORKFLOWS,
-    description="List all available workflow contexts with their descriptions and optional tool lists.",
-    model=ListWorkflowsArgs,
-)
-def handle_list_workflows(
-    db: StandardDatabase, args: Dict[str, Any]
-) -> Dict[str, Any]:
-    """List all available workflow contexts.
-
-    Uses per-session state via SessionState for multi-tenancy support.
-
-    Args:
-        db: ArangoDB database instance (not used, but required for handler signature)
-        args: Validated ListWorkflowsArgs with include_tools flag
-
-    Returns:
-        Dictionary with all available contexts
-    """
-    # Extract session context for per-session state
-    session_state, session_id = _get_session_context(args)
-
-    include_tools = args.get("include_tools", False)
-
-    contexts = {}
-    for context_name, context_info in WORKFLOW_CONTEXTS.items():
-        contexts[context_name] = {
-            "description": context_info["description"],
-            "tool_count": len(context_info["tools"])
-        }
-
-        if include_tools:
-            contexts[context_name]["tools"] = context_info["tools"]
-
-    # Get active workflow from session state or default
-    if session_state:
-        active_context = session_state.get_active_workflow(session_id) or "baseline"
-    else:
-        active_context = "baseline"
-
-    return {
-        "contexts": contexts,
-        "total_contexts": len(contexts),
-        "active_context": active_context
-    }
-
-
-# Pattern 3: Tool Unloading
-# Define workflow stages and their tool sets
-WORKFLOW_STAGES = {
-    "setup": {
-        "description": "Create collections, graphs, and schemas",
-        "tools": [
-            ARANGO_CREATE_COLLECTION, ARANGO_CREATE_GRAPH, ARANGO_CREATE_SCHEMA,
-            ARANGO_ADD_VERTEX_COLLECTION, ARANGO_ADD_EDGE_DEFINITION
-        ]
-    },
-    "data_loading": {
-        "description": "Bulk insert and validate data",
-        "tools": [
-            ARANGO_BULK_INSERT, ARANGO_INSERT_WITH_VALIDATION,
-            ARANGO_VALIDATE_REFERENCES, ARANGO_INSERT
-        ]
-    },
-    "analysis": {
-        "description": "Query, traverse, and analyze data",
-        "tools": [
-            ARANGO_QUERY, ARANGO_TRAVERSE, ARANGO_SHORTEST_PATH,
-            ARANGO_EXPLAIN_QUERY, ARANGO_QUERY_PROFILE, ARANGO_GRAPH_STATISTICS
-        ]
-    },
-    "cleanup": {
-        "description": "Backup and finalize workflow",
-        "tools": [
-            ARANGO_BACKUP, ARANGO_BACKUP_GRAPH, ARANGO_BACKUP_NAMED_GRAPHS,
-            ARANGO_VALIDATE_GRAPH_INTEGRITY
-        ]
-    }
-}
-
-
-@handle_errors
-@register_tool(
-    name=ARANGO_ADVANCE_WORKFLOW_STAGE,
-    description="Advance to the next workflow stage, automatically unloading tools from previous stage and loading tools for new stage. Enables Tool Unloading pattern.",
-    model=AdvanceWorkflowStageArgs,
-)
-async def handle_advance_workflow_stage(
-    db: StandardDatabase, args: Dict[str, Any]
-) -> Dict[str, Any]:
-    """Advance to a new workflow stage with automatic tool unloading.
-
-    This tool enables the Tool Unloading pattern by automatically removing
-    tools from completed stages and loading tools for the new stage.
-
-    Uses per-session state via SessionState for multi-tenancy support.
-
-    Args:
-        db: ArangoDB database instance (not used, but required for handler signature)
-        args: Validated AdvanceWorkflowStageArgs containing target stage
-
-    Returns:
-        Dictionary with stage transition details
-    """
-    # Extract session context for per-session state
-    session_state, session_id = _get_session_context(args)
-
-    new_stage = args["stage"]
-
-    # Get old stage from session state or default
-    if session_state:
-        old_stage = session_state.get_tool_lifecycle_stage(session_id) or "setup"
-    else:
-        old_stage = "setup"
-
-    if new_stage not in WORKFLOW_STAGES:
-        return {
-            "error": f"Unknown stage: {new_stage}",
-            "available_stages": list(WORKFLOW_STAGES.keys())
-        }
-
-    old_tools = set(WORKFLOW_STAGES[old_stage]["tools"])
-    new_tools = set(WORKFLOW_STAGES[new_stage]["tools"])
-
-    tools_unloaded = list(old_tools - new_tools)
-    tools_loaded = list(new_tools - old_tools)
-
-    # Update session state if available
-    if session_state:
-        await session_state.set_tool_lifecycle_stage(session_id, new_stage)
-
-    return {
-        "from_stage": old_stage,
-        "to_stage": new_stage,
-        "description": WORKFLOW_STAGES[new_stage]["description"],
-        "tools_unloaded": tools_unloaded,
-        "tools_loaded": tools_loaded,
-        "active_tools": list(new_tools),
-        "total_active_tools": len(new_tools)
-    }
-
-
-@handle_errors
-@register_tool(
-    name=ARANGO_GET_TOOL_USAGE_STATS,
-    description="Get usage statistics for all tools, including use counts and last used timestamps. Useful for understanding tool usage patterns.",
-    model=GetToolUsageStatsArgs,
-)
-def handle_get_tool_usage_stats(
-    db: StandardDatabase, args: Optional[Dict[str, Any]] = None
-) -> Dict[str, Any]:
-    """Get tool usage statistics.
-
-    Uses per-session state via SessionState for multi-tenancy support.
-    Returns session-specific tool usage statistics when SessionState is available.
-
-    Args:
-        db: ArangoDB database instance (not used, but required for handler signature)
-        args: Optional arguments (may contain session context)
-
-    Returns:
-        Dictionary with tool usage statistics
-    """
-    # Extract session context for per-session state
-    if args is None:
-        args = {}
-    session_state, session_id = _get_session_context(args)
-
-    # Get stats from session state or default
-    if session_state:
-        tool_usage = session_state.get_tool_usage_stats(session_id)
-        current_stage = session_state.get_tool_lifecycle_stage(session_id) or "setup"
-    else:
-        tool_usage = {}
-        current_stage = "setup"
-
-    return {
-        "current_stage": current_stage,
-        "tool_usage": tool_usage,
-        "total_tools_used": len(tool_usage),
-        "active_stage_tools": WORKFLOW_STAGES[current_stage]["tools"]
-    }
-
-
-@handle_errors
-@register_tool(
-    name=ARANGO_UNLOAD_TOOLS,
-    description="Manually unload specific tools from the active context. Useful for fine-grained control over tool lifecycle.",
-    model=UnloadToolsArgs,
-)
-def handle_unload_tools(
-    db: StandardDatabase, args: Dict[str, Any]
-) -> Dict[str, Any]:
-    """Manually unload specific tools.
-
-    Extracts session context for consistency with other pattern handlers,
-    though this handler doesn't currently use session state.
-
-    Args:
-        db: ArangoDB database instance (not used, but required for handler signature)
-        args: Validated UnloadToolsArgs containing tool names to unload
-
-    Returns:
-        Dictionary with unload results
-    """
-    # Extract session context (not used currently, but prepared for future use)
-    _session_state, _session_id = _get_session_context(args)
-
-    tool_names = args["tool_names"]
-
-    # In a real implementation, this would remove tools from the active context
-    # For now, we just track which tools would be unloaded
-    unloaded = []
-    not_found = []
-
-    for tool_name in tool_names:
-        if tool_name in TOOL_REGISTRY:
-            unloaded.append(tool_name)
-        else:
-            not_found.append(tool_name)
-
-    return {
-        "unloaded": unloaded,
-        "not_found": not_found,
-        "total_unloaded": len(unloaded)
     }
 
 
@@ -2484,7 +1889,8 @@ async def handle_set_focused_database(
         else:
             return {
                 "success": False,
-                "error": "Session state not available"
+                "error": "Session state not available",
+                **failure_fields(ErrorCode.SERVER_COMPONENT_UNAVAILABLE),
             }
 
     # Validate database exists in configuration
@@ -2494,7 +1900,8 @@ async def handle_set_focused_database(
             return {
                 "success": False,
                 "error": f"Database '{database_key}' not configured",
-                "available_databases": list(configured_dbs.keys())
+                "available_databases": list(configured_dbs.keys()),
+                **failure_fields(ErrorCode.DB_TARGET_INVALID),
             }
 
     # Set focused database in session state
@@ -2508,7 +1915,8 @@ async def handle_set_focused_database(
     else:
         return {
             "success": False,
-            "error": "Session state not available"
+            "error": "Session state not available",
+            **failure_fields(ErrorCode.SERVER_COMPONENT_UNAVAILABLE),
         }
 
 
@@ -2549,7 +1957,8 @@ def handle_get_focused_database(
             "focused_database": None,
             "session_id": session_id,
             "is_set": False,
-            "error": "Session state not available"
+            "error": "Session state not available",
+            **failure_fields(ErrorCode.SERVER_COMPONENT_UNAVAILABLE),
         }
 
 
@@ -2596,7 +2005,8 @@ def handle_list_available_databases(
         return {
             "databases": [],
             "total_count": 0,
-            "error": "Database manager not available"
+            "error": "Database manager not available",
+            **failure_fields(ErrorCode.SERVER_COMPONENT_UNAVAILABLE),
         }
 
 
@@ -2737,9 +2147,6 @@ def handle_get_database_resolution(
         }
 
     return resolution
-
-
-
 
 
 # Register aliases for backward compatibility

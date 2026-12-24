@@ -25,8 +25,7 @@ async def test_arango_add_vertex_alias_routes_to_insert(monkeypatch):
     server = entry_mod.server
     server.request_context = type("Ctx", (), {"lifespan_context": {"db": DummyDB()}})()
 
-    # validate list_tools includes alias when full
-    monkeypatch.setenv("MCP_COMPAT_TOOLSET", "full")
+    # validate list_tools includes the alias
     tools = await entry_mod.handle_list_tools()
     assert any(t.name == ARANGO_ADD_VERTEX for t in tools)
 

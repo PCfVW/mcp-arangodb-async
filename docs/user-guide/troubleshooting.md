@@ -15,10 +15,12 @@ Solutions for common issues with mcp-arangodb-async.
 3. [MCP Client Issues](#mcp-client-issues)
 4. [Transport Issues](#transport-issues)
 5. [Tool Execution Errors](#tool-execution-errors)
-6. [Performance Issues](#performance-issues)
-7. [Docker Issues](#docker-issues)
-8. [Getting Help](#getting-help)
-9. [Related Documentation](#related-documentation)
+6. [Reading a Failed Tool Call](#reading-a-failed-tool-call)
+7. [Known Limitations](#known-limitations)
+8. [Performance Issues](#performance-issues)
+9. [Docker Issues](#docker-issues)
+10. [Getting Help](#getting-help)
+11. [Related Documentation](#related-documentation)
 
 ---
 
@@ -369,7 +371,6 @@ Available tools: []
 **Causes:**
 - Server failed to start
 - Tool registration failed
-- Wrong toolset configuration
 
 **Solutions:**
 
@@ -382,17 +383,10 @@ Available tools: []
 **2. Test tool listing:**
 ```powershell
 python scripts/mcp_stdio_client.py
-# Should list all 46 tools
-```
-
-**3. Verify toolset configuration:**
-```bash
-# .env
-MCP_COMPAT_TOOLSET=full  # Not baseline
+# Should list all 38 tools
 ```
 
 **Prevention:**
-- Always use `MCP_COMPAT_TOOLSET=full`
 - Test with `mcp_stdio_client.py` before using in Claude
 
 ---
@@ -669,6 +663,42 @@ ARANGO_PASSWORD=changeme
 - Grant appropriate permissions during setup
 - Use dedicated user with minimal required permissions
 - Document required permissions
+
+---
+
+## Reading a Failed Tool Call
+
+Failed calls carry machine-readable fields. Check them before reading the message.
+
+| Field | What to do |
+|-------|------------|
+| `code` | The failure class, for example `collection.not_found`. Branch on this, not on the message text. |
+| `severity` | `usage`: fix the call. `service`: the database is failing; stop and tell the user. `server`: report it; retrying will not help. |
+| `alert` | Present for `service` severity only. Tell the user now. |
+| `recovery.fix` | Short advice for this code and tool. |
+| `recovery.next_tools` | Registered tools to call next, each with a reason. |
+| `recovery.escalate` | `true` means report to the user after the listed checks. |
+| `code_chain` | The code and its parents, from most to least specific. |
+
+`db.operation_failed` and `internal.unexpected` have no `recovery`. The call is not flagged `isError`, so test for `code` in the result.
+
+A successful batch (bulk insert/update, backup, restore) can carry top-level `severity` and `alert` with no `code`. That means at least one item failed with a service code; read `errors[]` and `error_count`.
+
+On a service failure the server also sends one error-level MCP log notification. Whether your MCP host shows log notifications is unverified, so rely on `alert` in the response. When ArangoDB is unreachable, the failure can take about 18 to 30 seconds to arrive because of connection timeouts.
+
+See [Error Responses](tools-reference.md#error-responses) and the companion skill [arangodb-tool-usage](../../skills/arangodb-tool-usage/SKILL.md).
+
+---
+
+## Known Limitations
+
+### Bulk insert and update can report failed documents as successes
+
+**Symptoms:** `arango_bulk_insert` or `arango_bulk_update` returns `error_count: 0`, `success_rate: 1.0` and no `severity`, but documents are missing (for example after unique-key conflicts).
+
+**Cause:** python-arango returns per-document failures inside the result list instead of raising. The handlers count that list as successes. Only a whole-batch exception is reported as an error.
+
+**Workaround:** compare `len(inserted_ids)` with `total_documents`, or query the collection for the expected keys. A fix is tracked for 0.6.1.
 
 ---
 

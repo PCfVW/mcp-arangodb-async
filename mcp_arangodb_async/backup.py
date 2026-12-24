@@ -20,6 +20,8 @@ from typing import Dict, List, Optional
 
 from arango.database import StandardDatabase
 
+from .errors import item_fields, with_batch_severity
+
 
 def validate_output_directory(output_dir: str) -> str:
     """Validate and sanitize output directory using safe sandboxing approach.
@@ -185,7 +187,8 @@ def backup_collections_to_dir(
                 "collection": name,
                 "path": path,
                 "count": 0,
-                "error": str(e)
+                "error": str(e),
+                **item_fields(e),
             })
         finally:
             # Ensure cursor is closed if it exists
@@ -195,9 +198,21 @@ def backup_collections_to_dir(
                 except Exception:
                     pass  # Ignore cleanup errors
 
-    return {
-        "output_dir": output_dir,
-        "written": written,
-        "total_collections": len(written),
-        "total_documents": sum(int(x["count"]) for x in written),
-    }
+    # Additive: failures were only inside written[]; give them the canonical list and count.
+    errors = [
+        {k: x[k] for k in ("collection", "path", "error", "code", "severity")}
+        for x in written
+        if "error" in x
+    ]
+    return with_batch_severity(
+        {
+            "output_dir": output_dir,
+            "written": written,
+            "total_collections": len(written),  # includes failed collections (unchanged)
+            "successful_collections": len(written) - len(errors),
+            "total_documents": sum(int(x["count"]) for x in written),
+            "errors": errors,
+            "error_count": len(errors),
+        },
+        [str(x["code"]) for x in written if "code" in x],
+    )

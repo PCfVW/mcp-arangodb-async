@@ -1,6 +1,6 @@
 # Tools Reference
 
-Complete documentation for all 46 MCP tools provided by the mcp-arangodb-async server.
+Complete documentation for all 38 MCP tools provided by the mcp-arangodb-async server.
 
 **Audience:** End Users and Developers
 **Prerequisites:** Server installed and configured
@@ -21,14 +21,14 @@ Complete documentation for all 46 MCP tools provided by the mcp-arangodb-async s
 9. [Advanced Graph Management (5)](#advanced-graph-management-5)
 10. [Tool Aliases (2)](#tool-aliases-2)
 11. [Health & Status (1)](#health--status-1)
-12. [MCP Design Pattern Tools (8)](#mcp-design-pattern-tools-8)
-13. [Toolset Configuration](#toolset-configuration)
+12. [Toolset](#toolset)
+13. [Error Responses](#error-responses)
 
 ---
 
 ## Overview
 
-The mcp-arangodb-async server provides **46 comprehensive tools** organized into logical categories. Each tool:
+The mcp-arangodb-async server provides **38 comprehensive tools** organized into logical categories. Each tool:
 - Uses **strict Pydantic validation** for arguments
 - Provides **consistent error handling** with detailed messages
 - Returns **JSON-serializable results** for easy integration
@@ -58,7 +58,6 @@ See the [Multi-Tenancy Guide](multi-tenancy-guide.md) for complete documentation
 | **Advanced Graph Management** | 5 | Graph backup/restore, integrity validation, analytics |
 | **Tool Aliases** | 2 | Convenience aliases for common operations |
 | **Health & Status** | 1 | Server health checks |
-| **MCP Design Pattern Tools** | 8 | Progressive discovery, context switching, tool unloading |
 
 ---
 
@@ -406,7 +405,7 @@ List all non-system collections in the database.
 
 ### arango_insert
 
-Insert a document into a collection.
+Insert a document into a collection. Stored schemas (`arango_create_schema`) are not enforced on insert; only `arango_validate_document` checks them.
 
 **Parameters:**
 - `collection` (string, required) - Collection name
@@ -543,7 +542,7 @@ Remove a document by key from a collection.
 
 ### arango_create_collection
 
-Create a new collection or return properties of existing collection.
+Create a new collection, or get it if the name exists. An existing collection is returned as-is, even if its type differs from the requested one.
 
 **Parameters:**
 - `name` (string, required) - Collection name
@@ -612,14 +611,19 @@ Export database collections and documents to JSON files.
 ```json
 {
   "output_dir": "/tmp/db_backup",
-  "collections_backed_up": 2,
+  "written": [
+    {"collection": "users", "count": 1000, "path": "/tmp/db_backup/users.json"},
+    {"collection": "products", "count": 500, "path": "/tmp/db_backup/products.json"}
+  ],
+  "total_collections": 2,
+  "successful_collections": 2,
   "total_documents": 1500,
-  "files": [
-    {"collection": "users", "count": 1000, "file": "users.json"},
-    {"collection": "products", "count": 500, "file": "products.json"}
-  ]
+  "errors": [],
+  "error_count": 0
 }
 ```
+
+A collection that fails to export stays in `written` with `error`, `code` and `severity`, and is repeated in `errors`. `total_collections` counts failed collections too. See [Error Responses](#error-responses).
 
 **Use Cases:**
 - Database backups before major changes
@@ -740,15 +744,20 @@ Explain AQL query execution plan.
 
 Validate that reference fields point to existing documents.
 
+**Warning:** with `fix_invalid: true`, documents that have invalid references are **deleted** (destructive, irreversible). The default (`false`) only reports.
+
 **Parameters:**
 - `collection` (string, required) - Collection to validate
 - `reference_fields` (array of objects, required) - Reference field definitions
   - `field` (string) - Field name
   - `target_collection` (string) - Target collection
+- `fix_invalid` (boolean, optional, default: false) - If true, DELETES documents with invalid references
 - `database` (string, optional) - Database override (see [Multi-Tenancy Guide](multi-tenancy-guide.md))
 
 **Returns:**
-- Validation report with invalid references
+- `total_checked`, `invalid_count` (true total), `invalid_documents` (at most 100), `validation_passed` / `valid`
+- `error_count` (equals `invalid_count`), `returned_count` (length of `invalid_documents`), `truncated` (true when more than 100 were found)
+- Each entry in `invalid_documents` carries `error`, `code` (`document.invalid_references`) and `severity`
 
 **Example:**
 ```json
@@ -785,10 +794,15 @@ Batch insert multiple documents.
 **Parameters:**
 - `collection` (string, required) - Collection name
 - `documents` (array of objects, required) - Documents to insert
+- `validate_refs` (boolean, optional) - Currently a no-op: accepted but ignored
 - `database` (string, optional) - Database override (see [Multi-Tenancy Guide](multi-tenancy-guide.md))
 
 **Returns:**
-- Insertion report with success/error counts
+- `total_documents`, `inserted_count`, `error_count`, `success_rate`, `inserted_ids`
+- `errors`: one entry per failed batch (`batch_start`, `batch_size`, `error`, `code`, `severity`)
+- Top-level `severity` and `alert` appear when a batch failed with a service code
+
+**Known limitation (fix tracked for 0.6.1):** per-document failures that python-arango returns inline (for example unique-key conflicts) are counted as inserted. `error_count` can be 0 and `success_rate` 1.0 while documents failed; `inserted_ids` is then shorter than `inserted_count`. Compare `len(inserted_ids)` with `total_documents`.
 
 **Example:**
 ```json
@@ -805,9 +819,12 @@ Batch insert multiple documents.
 **Result:**
 ```json
 {
-  "inserted": 3,
-  "errors": 0,
-  "collection": "users"
+  "total_documents": 3,
+  "inserted_count": 3,
+  "error_count": 0,
+  "errors": [],
+  "inserted_ids": ["users/101", "users/102", "users/103"],
+  "success_rate": 1.0
 }
 ```
 
@@ -825,7 +842,8 @@ Batch update multiple documents by key.
 - `database` (string, optional) - Database override (see [Multi-Tenancy Guide](multi-tenancy-guide.md))
 
 **Returns:**
-- Update report with success/error counts
+- `total_documents`, `updated_count`, `error_count`, `success_rate`, `errors` (same shape as `arango_bulk_insert`)
+- The same inline-failure limitation as `arango_bulk_insert` applies (fix tracked for 0.6.1)
 
 ---
 
@@ -835,7 +853,7 @@ Batch update multiple documents by key.
 
 ### arango_create_schema
 
-Create or update a named JSON Schema.
+Create or update a named JSON Schema. The schema is checked only by `arango_validate_document`; inserts (`arango_insert`, `arango_bulk_insert`) do not enforce it.
 
 **Parameters:**
 - `schema_name` (string, required) - Schema identifier
@@ -906,7 +924,7 @@ Build and execute simple AQL queries from structured filters.
 
 ### arango_query_profile
 
-Profile query execution with detailed statistics.
+Explain the query plan with cost estimates. Does not execute the query, so no runtime execution statistics are returned.
 
 **Parameters:**
 - `query` (string, required) - AQL query
@@ -914,7 +932,7 @@ Profile query execution with detailed statistics.
 - `database` (string, optional) - Database override (see [Multi-Tenancy Guide](multi-tenancy-guide.md))
 
 **Returns:**
-- Execution plan, statistics, and optimization suggestions
+- Execution plan with cost estimates, and optimization suggestions
 
 ---
 
@@ -924,7 +942,7 @@ Profile query execution with detailed statistics.
 
 ### arango_create_graph
 
-Create a named graph with edge definitions.
+Create a named graph with edge definitions, or get it if the name exists. For an existing graph the response echoes the requested edge definitions, not the stored ones.
 
 **Parameters:**
 - `name` (string, required) - Graph name
@@ -1327,535 +1345,51 @@ Check database connectivity and return server information.
 
 ---
 
-## MCP Design Pattern Tools (8)
+## Toolset
 
-Tools for efficient MCP tool management through progressive discovery, context switching, and tool unloading patterns. These tools enable AI agents to reduce context window consumption by up to 98.7% when working with large tool sets.
-
-**See Also:** [MCP Design Patterns Guide](./mcp-design-patterns.md) for comprehensive workflow examples and best practices.
-
-### Pattern 1: Progressive Tool Discovery (2 tools)
-
-#### arango_search_tools
-
-Search for MCP tools by keywords and categories. Enables on-demand tool loading rather than loading all tools upfront.
-
-**Parameters:**
-- `keywords` (array of strings, required) - Keywords to search for in tool names and descriptions
-- `categories` (array of strings, optional) - Filter by categories: `core_data`, `indexing`, `validation`, `schema`, `query`, `graph_basic`, `graph_advanced`, `aliases`, `health`, `mcp_patterns`
-- `detail_level` (string, optional) - Level of detail: `name` (just names), `summary` (names + descriptions), `full` (complete schemas). Default: `summary`
-
-**Returns:**
-- `matches` (array) - Matching tools with requested detail level
-- `total_matches` (integer) - Number of matching tools
-- `keywords` (array) - Keywords used in search
-- `categories_searched` (string or array) - Categories searched
-- `detail_level` (string) - Detail level returned
-
-**Example:**
-```json
-{
-  "keywords": ["graph", "traverse"],
-  "categories": ["graph_basic"],
-  "detail_level": "summary"
-}
-```
-
-**Result:**
-```json
-{
-  "matches": [
-    {
-      "name": "arango_traverse",
-      "description": "Traverse graph from a start vertex with depth bounds"
-    },
-    {
-      "name": "arango_shortest_path",
-      "description": "Compute the shortest path between two vertices"
-    }
-  ],
-  "total_matches": 2,
-  "keywords": ["graph", "traverse"],
-  "categories_searched": ["graph_basic"],
-  "detail_level": "summary"
-}
-```
-
-**Use Cases:**
-- Discover graph tools when building dependency graphs
-- Find query optimization tools for performance analysis
-- Locate validation tools for data integrity checks
-- Search for backup tools before data migration
-
-**Best Practices:**
-- Start with `detail_level: "summary"` for initial discovery
-- Use `detail_level: "full"` only when ready to execute
-- Combine multiple keywords for precise results
-- Filter by category to narrow search scope
+`tools/list` always returns the full tool registry of 38 tools; it does not depend on environment variables. The companion skill [`skills/arangodb-tool-usage/SKILL.md`](../../skills/arangodb-tool-usage/SKILL.md) maps tasks to tools and call sequences.
 
 ---
 
-#### arango_list_tools_by_category
+## Error Responses
 
-List all MCP tools organized by category. Useful for understanding tool organization and selecting workflow-specific tool sets.
+A failed call returns a JSON object with these keys (all additive to `error` and `type`):
 
-**Parameters:**
-- `category` (string, optional) - Category to filter by. If not specified, returns all categories with their tools.
+| Key | Meaning |
+|-----|---------|
+| `error` | Message. |
+| `type` | Exception class name. |
+| `code` | One of 17 error codes, for example `collection.not_found`, `db.unavailable`, `document.schema_violation`. |
+| `severity` | `usage` (the call was wrong), `service` (the database is failing) or `server` (a bug or missing server component). |
+| `code_chain` | The code, then its parents, ending at `internal.unexpected`. |
+| `recovery` | Present for most codes: `fix` (advice), `next_tools` (list of `{tool, why}`, all registered tools), `escalate` (only when the user must be told). Absent for `db.operation_failed` and `internal.unexpected`. |
+| `alert` | First key, present only for `service` severity: stop and tell the user. |
 
-**Returns:**
-- If category specified: `category`, `tools`, `tool_count`
-- If no category: `categories` (object with all categories), `total_tools`
+`isError` is not set; check for `code`. Batch tools (bulk insert/update, backup, restore, validation, `arango_database_status`) put `error`, `code` and `severity` on each failed item and report the count in `error_count`. A successful batch can carry top-level `severity` and `alert` without `code` when an item failed with a service code.
 
-**Example:**
+Example:
 ```json
 {
-  "category": "graph_basic"
+  "error": "Database operation failed: [HTTP 404][ERR 1203] collection or view not found: users",
+  "type": "ArangoError",
+  "code": "collection.not_found",
+  "severity": "usage",
+  "code_chain": ["collection.not_found", "db.operation_failed", "internal.unexpected"],
+  "recovery": {
+    "fix": "The collection does not exist. List collections for the right name, or create it.",
+    "next_tools": [
+      {"tool": "arango_list_collections", "why": "Shows which collections exist, to find the right name."},
+      {"tool": "arango_create_collection", "why": "Creates the missing collection when it should exist."}
+    ]
+  }
 }
 ```
 
-**Result:**
-```json
-{
-  "category": "graph_basic",
-  "tools": [
-    "arango_create_graph",
-    "arango_list_graphs",
-    "arango_add_vertex_collection",
-    "arango_add_edge_definition",
-    "arango_add_edge",
-    "arango_traverse",
-    "arango_shortest_path"
-  ],
-  "tool_count": 7
-}
-```
-
-**Use Cases:**
-- Understand tool organization before starting a workflow
-- Explore available tools in a specific domain
-- Build custom tool sets for specialized workflows
-- Document available capabilities for team members
-
-**Best Practices:**
-- Call without parameters to see all categories first
-- Use category filter to focus on specific domains
-- Combine with `arango_search_tools` for precise discovery
-
----
-
-### Pattern 2: Workflow Switching (3 tools)
-
-#### arango_switch_workflow
-
-Switch to a different workflow context with a predefined set of tools. Enables workflow-specific tool sets for different use cases.
-
-**Parameters:**
-- `context` (string, required) - Workflow context to switch to: `baseline`, `data_analysis`, `graph_modeling`, `bulk_operations`, `schema_validation`, `full`
-
-**Returns:**
-- `from_context` (string) - Previous context
-- `to_context` (string) - New active context
-- `description` (string) - Description of new context
-- `tools_added` (array) - Tools added in new context
-- `tools_removed` (array) - Tools removed from previous context
-- `total_tools` (integer) - Total tools in new context
-- `active_tools` (array) - All tools in new context
-
-**Available Contexts:**
-- `baseline` (7 tools) - Minimal CRUD operations for basic database interaction
-- `data_analysis` (7 tools) - Query optimization and performance analysis
-- `graph_modeling` (10 tools) - Graph creation, traversal, and analysis
-- `bulk_operations` (6 tools) - Batch processing and bulk data operations
-- `schema_validation` (6 tools) - Data integrity and schema management
-- `full` (46 tools) - All available tools (fallback for complex workflows)
-
-**Example:**
-```json
-{
-  "context": "graph_modeling"
-}
-```
-
-**Result:**
-```json
-{
-  "from_context": "baseline",
-  "to_context": "graph_modeling",
-  "description": "Graph creation, traversal, and analysis",
-  "tools_added": [
-    "arango_create_graph",
-    "arango_traverse",
-    "arango_shortest_path"
-  ],
-  "tools_removed": [
-    "arango_backup"
-  ],
-  "total_tools": 10,
-  "active_tools": [
-    "arango_create_graph",
-    "arango_list_graphs",
-    "arango_add_vertex_collection",
-    "arango_add_edge_definition",
-    "arango_add_edge",
-    "arango_traverse",
-    "arango_shortest_path",
-    "arango_graph_statistics",
-    "arango_validate_graph_integrity",
-    "arango_query"
-  ]
-}
-```
-
-**Use Cases:**
-- Switch to `graph_modeling` for dependency analysis
-- Use `data_analysis` for query optimization workflows
-- Switch to `bulk_operations` for data migration
-- Use `schema_validation` for data integrity checks
-
-**Best Practices:**
-- Match context to workflow stage
-- Minimize workflow switches (group related operations)
-- Verify workflow before operations with `arango_get_active_workflow`
-- Use `full` context only when truly needed
-
----
-
-#### arango_get_active_workflow
-
-Get the currently active workflow context and its tool set.
-
-**Parameters:**
-- None (empty object or omitted)
-
-**Returns:**
-- `active_context` (string) - Current context name
-- `description` (string) - Context description
-- `tools` (array) - Tools in current context
-- `tool_count` (integer) - Number of tools
-
-**Example:**
-```json
-{}
-```
-
-**Result:**
-```json
-{
-  "active_context": "graph_modeling",
-  "description": "Graph creation, traversal, and analysis",
-  "tools": [
-    "arango_create_graph",
-    "arango_list_graphs",
-    "arango_add_vertex_collection",
-    "arango_add_edge_definition",
-    "arango_add_edge",
-    "arango_traverse",
-    "arango_shortest_path",
-    "arango_graph_statistics",
-    "arango_validate_graph_integrity",
-    "arango_query"
-  ],
-  "tool_count": 10
-}
-```
-
-**Use Cases:**
-- Verify current workflow before operations
-- Debug workflow issues
-- Log workflow state for audit trails
-- Confirm successful workflow switches
-
----
-
-#### arango_list_workflows
-
-List all available workflow contexts with their descriptions and optional tool lists.
-
-**Parameters:**
-- `include_tools` (boolean, optional) - Include tool lists for each context. Default: `false`
-
-**Returns:**
-- `contexts` (object) - All available contexts with descriptions and tool counts
-- `total_contexts` (integer) - Number of available contexts
-- `active_context` (string) - Currently active context
-
-**Example:**
-```json
-{
-  "include_tools": false
-}
-```
-
-**Result:**
-```json
-{
-  "contexts": {
-    "baseline": {
-      "description": "Minimal CRUD operations for basic database interaction",
-      "tool_count": 7
-    },
-    "data_analysis": {
-      "description": "Query optimization and performance analysis",
-      "tool_count": 7
-    },
-    "graph_modeling": {
-      "description": "Graph creation, traversal, and analysis",
-      "tool_count": 10
-    },
-    "bulk_operations": {
-      "description": "Batch processing and bulk data operations",
-      "tool_count": 6
-    },
-    "schema_validation": {
-      "description": "Data integrity and schema management",
-      "tool_count": 6
-    },
-    "full": {
-      "description": "All available tools",
-      "tool_count": 46
-    }
-  },
-  "total_contexts": 6,
-  "active_context": "baseline"
-}
-```
-
-**Use Cases:**
-- Explore available contexts before starting a workflow
-- Document context options for team members
-- Build custom context selection logic
-- Understand tool organization by workflow type
-
----
-
-### Pattern 3: Tool Unloading (4 tools)
-
-#### arango_advance_workflow_stage
-
-Advance to the next workflow stage, automatically unloading tools from previous stage and loading tools for new stage.
-
-**Parameters:**
-- `stage` (string, required) - Workflow stage to advance to: `setup`, `data_loading`, `analysis`, `cleanup`
-
-**Returns:**
-- `from_stage` (string or null) - Previous stage (null if first stage)
-- `to_stage` (string) - New active stage
-- `description` (string) - Description of new stage
-- `tools_added` (array) - Tools added in new stage
-- `tools_removed` (array) - Tools removed from previous stage
-- `total_active_tools` (integer) - Total tools in new stage
-- `active_tools` (array) - All tools in new stage
-
-**Available Stages:**
-- `setup` (8 tools) - Database initialization, collection creation, schema setup
-- `data_loading` (6 tools) - Bulk data import, validation, initial indexing
-- `analysis` (12 tools) - Query execution, graph traversal, statistics generation
-- `cleanup` (5 tools) - Backup, validation, integrity checks, finalization
-
-**Example:**
-```json
-{
-  "stage": "data_loading"
-}
-```
-
-**Result:**
-```json
-{
-  "from_stage": "setup",
-  "to_stage": "data_loading",
-  "description": "Bulk data import, validation, initial indexing",
-  "tools_added": [
-    "arango_bulk_insert",
-    "arango_bulk_update",
-    "arango_insert_with_validation"
-  ],
-  "tools_removed": [
-    "arango_create_collection",
-    "arango_create_schema"
-  ],
-  "total_active_tools": 6,
-  "active_tools": [
-    "arango_bulk_insert",
-    "arango_bulk_update",
-    "arango_insert_with_validation",
-    "arango_validate_references",
-    "arango_create_index",
-    "arango_list_indexes"
-  ]
-}
-```
-
-**Use Cases:**
-- Structured data pipelines with clear stage boundaries
-- Multi-phase workflows (setup → data_loading → analysis → cleanup)
-- Automatic tool management for predictable patterns
-- Reduce cognitive load during complex operations
-
-**Best Practices:**
-- Define clear stage boundaries in your workflow
-- Advance stages when transitioning between major phases
-- Let the server automatically manage tool loading/unloading
-- Use for predictable, structured pipelines
-
----
-
-#### arango_get_tool_usage_stats
-
-Get usage statistics for all tools, including use counts and last used timestamps. Useful for understanding tool usage patterns and identifying unused tools.
-
-**Parameters:**
-- None (empty object or omitted)
-
-**Returns:**
-- `total_tools` (integer) - Total number of tools
-- `tools_used` (integer) - Number of tools that have been used
-- `tools_unused` (integer) - Number of tools never used
-- `usage_stats` (array) - Per-tool statistics with name, use_count, last_used, category
-
-**Example:**
-```json
-{}
-```
-
-**Result:**
-```json
-{
-  "total_tools": 46,
-  "tools_used": 12,
-  "tools_unused": 34,
-  "usage_stats": [
-    {
-      "name": "arango_query",
-      "use_count": 45,
-      "last_used": "2025-11-11T10:30:15Z",
-      "category": "core_data"
-    },
-    {
-      "name": "arango_create_graph",
-      "use_count": 3,
-      "last_used": "2025-11-11T09:15:42Z",
-      "category": "graph_basic"
-    },
-    {
-      "name": "arango_backup",
-      "use_count": 0,
-      "last_used": null,
-      "category": "core_data"
-    }
-  ]
-}
-```
-
-**Use Cases:**
-- Identify unused tools to unload
-- Analyze tool usage patterns for optimization
-- Debug workflow issues by tracking tool invocations
-- Generate usage reports for team visibility
-
-**Best Practices:**
-- Call periodically to monitor tool usage
-- Unload tools with zero usage after initial setup
-- Track usage patterns to optimize future workflows
-- Use for workflow analysis and optimization
-
----
-
-#### arango_unload_tools
-
-Manually unload specific tools from the active context. Useful for fine-grained control over tool lifecycle.
-
-**Parameters:**
-- `tool_names` (array of strings, required) - List of tool names to unload from active context
-
-**Returns:**
-- `unloaded_tools` (array) - Tools successfully unloaded
-- `not_found` (array) - Tools not found in active context
-- `remaining_tools` (integer) - Number of tools still active
-- `active_tools` (array) - All remaining active tools
-
-**Example:**
-```json
-{
-  "tool_names": ["arango_backup", "arango_create_schema", "arango_validate_document"]
-}
-```
-
-**Result:**
-```json
-{
-  "unloaded_tools": [
-    "arango_backup",
-    "arango_create_schema"
-  ],
-  "not_found": [
-    "arango_validate_document"
-  ],
-  "remaining_tools": 8,
-  "active_tools": [
-    "arango_query",
-    "arango_insert",
-    "arango_update",
-    "arango_remove",
-    "arango_list_collections",
-    "arango_create_collection",
-    "arango_bulk_insert",
-    "arango_bulk_update"
-  ]
-}
-```
-
-**Use Cases:**
-- Remove tools after completing a specific task
-- Clean up context before switching workflows
-- Manually optimize tool set based on usage patterns
-- Reduce cognitive load during complex operations
-
-**Best Practices:**
-- Unload tools immediately after completing tasks
-- Don't unload tools you'll need again soon
-- Combine with `arango_get_tool_usage_stats` to identify candidates
-- Use for dynamic workflows where stages don't match your needs
-
----
-
-## Toolset Configuration
-
-Control available tools using the `MCP_COMPAT_TOOLSET` environment variable:
-
-### Baseline Toolset
-
-**Value:** `MCP_COMPAT_TOOLSET=baseline`
-
-**Includes:** 7 core tools only
-- arango_query
-- arango_list_collections
-- arango_insert
-- arango_update
-- arango_remove
-- arango_create_collection
-- arango_backup
-
-**Use Cases:**
-- Compatibility testing
-- Minimal deployments
-- Learning the basics
-
-### Full Toolset (Default)
-
-**Value:** `MCP_COMPAT_TOOLSET=full` (or unset)
-
-**Includes:** All 46 tools across all categories
-
-**Use Cases:**
-- Production deployments
-- Advanced graph operations
-- MCP design pattern workflows
-- Complete feature access
+The code list, severity and recovery records are in `mcp_arangodb_async/errors.py` and `mcp_arangodb_async/recovery/recovery.yaml`. See [Troubleshooting](troubleshooting.md#reading-a-failed-tool-call) for how to act on them.
 
 ---
 
 ## Related Documentation
-- [MCP Design Patterns Guide](./mcp-design-patterns.md) - Comprehensive guide to progressive discovery, context switching, and tool unloading
 - [First Interaction Guide](../getting-started/first-interaction.md)
 - [Codebase Analysis Example](../examples/codebase-analysis.md) - Advanced graph modeling patterns
 - [Troubleshooting](troubleshooting.md)

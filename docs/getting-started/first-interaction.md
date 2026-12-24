@@ -383,8 +383,7 @@ Create a hash index on the 'name' field of the 'tests' collection to improve que
 
 **Solutions:**
 1. Verify server is running: `python -m mcp_arangodb_async --health`
-2. Check toolset configuration: `MCP_COMPAT_TOOLSET=full` in `.env`
-3. Restart MCP client after configuration changes
+2. Restart MCP client after configuration changes
 
 ### Query Syntax Error
 
@@ -411,9 +410,8 @@ Create a hash index on the 'name' field of the 'tests' collection to improve que
 ✅ **Your server is working correctly!**
 
 **Explore More:**
-- [Tools Reference](../user-guide/tools-reference.md) - Complete documentation for all 46 tools
+- [Tools Reference](../user-guide/tools-reference.md) - Complete documentation for all 38 tools
 - [Codebase Analysis Example](../examples/codebase-analysis.md) - Comprehensive real-world example with advanced graph modeling patterns
-- [MCP Design Patterns Guide](../user-guide/mcp-design-patterns.md) - Progressive tool discovery and context switching
 
 ---
 

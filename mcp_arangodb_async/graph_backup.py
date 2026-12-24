@@ -32,6 +32,14 @@ from typing import Dict, List, Optional, Any
 from arango.database import StandardDatabase
 from arango.exceptions import ArangoError
 
+from .errors import (
+    ErrorCode,
+    ToolFailure,
+    coded_item,
+    failure_fields,
+    item_fields,
+    with_batch_severity,
+)
 from .backup import validate_output_directory
 
 
@@ -66,7 +74,7 @@ def backup_graph_to_dir(
     """
     # Validate graph exists
     if not db.has_graph(graph_name):
-        raise ValueError(f"Graph '{graph_name}' does not exist")
+        raise ToolFailure(ErrorCode.GRAPH_NOT_FOUND, f"Graph '{graph_name}' does not exist")
     
     # Setup output directory
     if output_dir is None:
@@ -250,6 +258,16 @@ def backup_named_graphs(
         "output_file": output_file,
         "graphs_backed_up": len(graphs_to_backup),
         "missing_graphs": list(missing_graphs),
+        # additive: a requested graph that does not exist is a coded partial failure
+        "errors": [
+            {
+                "graph": name,
+                "error": f"Graph '{name}' not found",
+                **coded_item(ErrorCode.GRAPH_NOT_FOUND),
+            }
+            for name in sorted(missing_graphs)
+        ],
+        "error_count": len(missing_graphs),
         "backup_size_bytes": os.path.getsize(output_file),
     }
 
@@ -312,7 +330,7 @@ def restore_graph_from_dir(
                     result = _restore_collection_from_file(db, col_name, file_path, conflict_resolution)
                     restored_vertices.append(result)
                 except Exception as e:
-                    errors.append({"collection": col_name, "error": str(e), "type": "vertex"})
+                    errors.append({"collection": col_name, "error": str(e), "type": "vertex", **item_fields(e)})
 
     # Restore edge collections
     edge_dir = os.path.join(input_dir, "edges")
@@ -326,13 +344,16 @@ def restore_graph_from_dir(
                     result = _restore_collection_from_file(db, col_name, file_path, conflict_resolution)
                     restored_edges.append(result)
                 except Exception as e:
-                    errors.append({"collection": col_name, "error": str(e), "type": "edge"})
+                    errors.append({"collection": col_name, "error": str(e), "type": "edge", **item_fields(e)})
 
     # Recreate graph definition
     try:
         if db.has_graph(target_graph_name):
             if conflict_resolution == "error":
-                raise ValueError(f"Graph '{target_graph_name}' already exists")
+                raise ToolFailure(
+                    ErrorCode.RESOURCE_ALREADY_EXISTS,
+                    f"Graph '{target_graph_name}' already exists",
+                )
             elif conflict_resolution == "overwrite":
                 db.delete_graph(target_graph_name, ignore_missing=True)
 
@@ -350,7 +371,7 @@ def restore_graph_from_dir(
 
         graph_created = True
     except Exception as e:
-        errors.append({"operation": "create_graph", "error": str(e), "type": "graph"})
+        errors.append({"operation": "create_graph", "error": str(e), "type": "graph", **item_fields(e)})
         graph_created = False
 
     # Validate integrity if requested
@@ -359,9 +380,11 @@ def restore_graph_from_dir(
         try:
             integrity_report = validate_graph_integrity(db, target_graph_name, True, True, False)
         except Exception as e:
-            errors.append({"operation": "integrity_validation", "error": str(e), "type": "validation"})
+            errors.append({"operation": "integrity_validation", "error": str(e), "type": "validation", **item_fields(e)})
 
-    return {
+    # A per-file result carries severity="service" when a document in it failed that way.
+    file_service = any(r.get("severity") == "service" for r in restored_vertices + restored_edges)
+    return with_batch_severity({
         "graph_name": target_graph_name,
         "original_graph_name": original_graph_name,
         "input_dir": input_dir,
@@ -370,9 +393,11 @@ def restore_graph_from_dir(
         "graph_created": graph_created,
         "conflicts": conflicts,
         "errors": errors,
+        # additive: every failure, i.e. the records above plus failed documents per file
+        "error_count": len(errors) + sum(r.get("errors", 0) for r in restored_vertices + restored_edges),
         "integrity_report": integrity_report,
         "total_documents_restored": sum(r.get("inserted", 0) + r.get("updated", 0) for r in restored_vertices + restored_edges),
-    }
+    }, [e["code"] for e in errors] + ([ErrorCode.DB_UNAVAILABLE.value] if file_service else []))
 
 
 def _restore_collection_from_file(
@@ -427,17 +452,24 @@ def _restore_collection_from_file(
         except Exception as e:
             if conflict_resolution == "error":
                 raise
-            errors.append({"document_key": doc.get("_key"), "error": str(e)})
+            errors.append({"document_key": doc.get("_key"), "error": str(e), **item_fields(e)})
             skipped += 1
 
-    return {
-        "collection": collection_name,
-        "inserted": inserted,
-        "updated": updated,
-        "skipped": skipped,
-        "errors": len(errors),
-        "total_processed": len(documents),
-    }
+    return with_batch_severity(
+        {
+            "collection": collection_name,
+            "inserted": inserted,
+            "updated": updated,
+            "skipped": skipped,
+            "errors": len(errors),
+            "error_count": len(errors),  # additive canonical name; `errors` stays an int
+            # Additive (Q-019 b): one code per failed document, so len == errors,
+            # in the same order as the failures; same classifier as every batch site.
+            "error_codes": [e["code"] for e in errors],
+            "total_processed": len(documents),
+        },
+        [e["code"] for e in errors],
+    )
 
 
 def validate_graph_integrity(
@@ -505,13 +537,21 @@ def validate_graph_integrity(
                     try:
                         cursor = db.aql.execute(sample_query)
                         for orphan in cursor:
+                            # additive: an orphaned edge is an invalid reference, the
+                            # same condition validate_references / insert_with_validation code
+                            orphan = {
+                                **orphan,
+                                **coded_item(ErrorCode.DOCUMENT_INVALID_REFERENCES),
+                                "error": "Orphaned edge: _from or _to does not exist",
+                            }
                             orphaned_edges.append(orphan)
                             total_orphaned += 1
                     except Exception as e:
                         constraint_violations.append({
                             "type": "query_error",
                             "collection": edge_col_name,
-                            "error": str(e)
+                            "error": str(e),
+                            **item_fields(e),
                         })
 
         # Accumulate total violations for this graph
@@ -522,6 +562,7 @@ def validate_graph_integrity(
             "valid": len(orphaned_edges) == 0 and len(constraint_violations) == 0,
             "orphaned_edges_count": len(orphaned_edges),
             "constraint_violations_count": len(constraint_violations),
+            "error_count": len(orphaned_edges) + len(constraint_violations),
             "orphaned_edges": orphaned_edges if return_details else [],
             "constraint_violations": constraint_violations if return_details else [],
         })
@@ -533,6 +574,7 @@ def validate_graph_integrity(
         "graphs_checked": len(graphs_to_check),
         "total_orphaned_edges": total_orphaned,
         "total_constraint_violations": total_violations,
+        "error_count": total_orphaned + total_violations,
         "results": validation_results,
         "summary": f"Checked {len(graphs_to_check)} graphs: {total_orphaned} orphaned edges, {total_violations} violations"
     }
@@ -567,7 +609,11 @@ def calculate_graph_statistics(
         graphs_to_analyze = [g["name"] for g in db.graphs()]
 
     if not graphs_to_analyze:
-        return {"error": "No graphs found to analyze", "type": "NoGraphsFound"}
+        return {
+            "error": "No graphs found to analyze",
+            "type": "NoGraphsFound",
+            **failure_fields(ErrorCode.GRAPH_NOT_FOUND),
+        }
 
     statistics = []
 

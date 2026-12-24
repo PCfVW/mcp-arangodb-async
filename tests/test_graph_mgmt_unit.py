@@ -89,8 +89,6 @@ def test_add_edge_definition_records_definition():
 
 @pytest.mark.asyncio
 async def test_list_tools_includes_traversal_alias_when_full(monkeypatch):
-    # Ensure full toolset exposure
-    monkeypatch.setenv("MCP_COMPAT_TOOLSET", "full")
     tools = await entry_mod.handle_list_tools()
     names = {t.name for t in tools}
     assert ARANGO_TRAVERSE in names

@@ -3,7 +3,7 @@
 Guide for developers and contributors to install mcp-arangodb-async from source with Docker deployment options.
 
 **Audience:** Developers, Contributors  
-**Prerequisites:** Git, Python 3.11+, Docker Desktop (for Docker deployment)  
+**Prerequisites:** Git, Python 3.11+, [`uv`](https://docs.astral.sh/uv/), Docker Desktop (for Docker deployment)  
 **Estimated Time:** 15-20 minutes
 
 ---
@@ -49,23 +49,37 @@ cd mcp-arangodb-async
 
 ### Step 2: Install the Package
 
-```powershell
-python -m pip install .
-```
-
-**For Development (Editable Install):**
+The project's development environment is managed with [`uv`](https://docs.astral.sh/uv/).
+Install `uv` first if you do not have it (see the uv documentation for your
+platform), then create the local environment and install the project:
 
 ```powershell
-python -m pip install -e ".[dev]"
+uv venv .venv --python 3.12
+uv pip install -e ".[dev]"
 ```
 
-This installs the package in editable mode with development dependencies.
+`.venv/` is git-ignored, so the environment never enters the repository.
+
+The `[dev]` extra is declared in `pyproject.toml` under
+`[project.optional-dependencies]` and is the single source of truth for
+development dependencies (`pytest`, `pytest-asyncio`, `pytest-cov`, `black`,
+`ruff`, `tabulate`, `docker`). There is no `requirements-dev.txt`.
+
+**Runtime-only install (no development tools):**
+
+```powershell
+uv pip install -e .
+```
 
 ### Step 3: Verify Installation
 
 ```powershell
-maa --version
+uv run maa version
 ```
+
+Prefer `uv run <command>` over activating the environment by hand: it puts
+`.venv/bin` (or `.venv\Scripts` on Windows) on `PATH`, which the console-script
+entry points (`maa`, `mcp-arangodb-async`) and some tests rely on.
 
 ---
 
@@ -233,22 +247,26 @@ docker compose --profile http --env-file .env-docker up -d
 
 ## Running Tests
 
+Run the suite through `uv run` so the console scripts are on `PATH`; a bare
+`.venv/bin/python -m pytest` makes the `maa` CLI subprocess tests fail with
+`FileNotFoundError: 'maa'`.
+
 ### Run All Tests
 
 ```powershell
-pytest
+uv run pytest
 ```
 
 ### Run with Coverage
 
 ```powershell
-pytest --cov=mcp_arangodb_async --cov-report=html
+uv run pytest --cov=mcp_arangodb_async --cov-report=html
 ```
 
 ### Run Specific Tests
 
 ```powershell
-pytest tests/test_tools.py -v
+uv run pytest tests/test_tools.py -v
 ```
 
 ---
@@ -281,9 +299,9 @@ pytest tests/test_tools.py -v
 
 **Solutions:**
 
-1. Use editable install: `pip install -e .`
-2. Verify virtual environment is activated
-3. Check Python path: `python -c "import sys; print(sys.path)"`
+1. Use editable install: `uv pip install -e ".[dev]"`
+2. Run through the environment: `uv run python ...` rather than a bare `python`
+3. Check Python path: `uv run python -c "import sys; print(sys.path)"`
 
 ---
 

@@ -1,0 +1,173 @@
+# Recovery records, hand-authored. No version field: the package version is the version.
+# Steps name another tool of this server and a short `why`; no args (the agent builds them).
+# Prose in `fix` and `why` names no tool.
+# Silent codes (no record): db.operation_failed, internal.unexpected.
+
+- code: db.unavailable
+  applies_to: [arango_query, arango_query_builder, arango_traverse, arango_shortest_path, arango_graph_traversal, arango_query_profile]
+  fix: "The database did not answer. If status shows connected, the call was probably too slow: check the query plan. Otherwise report to the user."
+  steps:
+    - tool: arango_database_status
+      why: "Shows whether the connection is up, which separates an outage from a slow call."
+    - tool: arango_explain_query
+      why: "Shows the query plan without running it, to spot a costly or slow query."
+  escalate: true
+
+- code: db.unavailable
+  applies_to: ["*"]
+  fix: "The database did not answer. Check connection status, then confirm which database is targeted. If status stays disconnected, report to the user."
+  steps:
+    - tool: arango_database_status
+      why: "Shows whether the connection is up."
+    - tool: arango_list_available_databases
+      why: "Shows which databases are configured, to confirm the target."
+    - tool: arango_set_focused_database
+      why: "Switches this session to the intended database."
+  escalate: true
+
+- code: db.access_denied
+  applies_to: ["*"]
+  fix: "Access was refused. List the databases this connection can reach and focus one of them. If none is right, report to the user."
+  steps:
+    - tool: arango_list_available_databases
+      why: "Shows the databases this connection can reach."
+    - tool: arango_set_focused_database
+      why: "Focuses a database this connection is allowed to use."
+  escalate: true
+
+- code: db.target_invalid
+  applies_to: ["*"]
+  fix: "The target database is unknown or not configured. List the available databases, then focus one of them."
+  steps:
+    - tool: arango_list_available_databases
+      why: "Shows the configured database names to pick from."
+    - tool: arango_set_focused_database
+      why: "Focuses one of the configured databases."
+
+- code: collection.not_found
+  applies_to: [arango_add_vertex, arango_add_edge, arango_add_vertex_collection, arango_add_edge_definition, arango_create_graph, arango_graph_traversal, arango_traverse, arango_shortest_path, arango_graph_statistics, arango_validate_graph_integrity]
+  fix: "A collection named in the call does not exist. List graphs and collections for the right name, or create the collection."
+  steps:
+    - tool: arango_list_graphs
+      why: "Shows graph definitions and the collection names they use."
+    - tool: arango_list_collections
+      why: "Shows which collections exist, to find the right name."
+    - tool: arango_create_collection
+      why: "Creates the missing collection when it should exist."
+
+- code: collection.not_found
+  applies_to: ["*"]
+  fix: "The collection does not exist. List collections for the right name, or create it."
+  steps:
+    - tool: arango_list_collections
+      why: "Shows which collections exist, to find the right name."
+    - tool: arango_create_collection
+      why: "Creates the missing collection when it should exist."
+
+- code: resource.already_exists
+  applies_to: [arango_create_collection]
+  fix: "A collection with this name already exists. List collections and reuse it, or choose another name."
+  steps:
+    - tool: arango_list_collections
+      why: "Shows the existing collection so it can be reused."
+
+- code: resource.already_exists
+  applies_to: [arango_create_graph]
+  fix: "A graph with this name already exists. List graphs and reuse it, or choose another name."
+  steps:
+    - tool: arango_list_graphs
+      why: "Shows the existing graph so it can be reused."
+
+- code: resource.already_exists
+  applies_to: ["*"]
+  fix: "A resource with this name already exists. List collections or graphs to see what is there, then reuse it or choose another name."
+  steps:
+    - tool: arango_list_collections
+      why: "Shows existing collections, to reuse one or pick a free name."
+    - tool: arango_list_graphs
+      why: "Shows existing graphs, to reuse one or pick a free name."
+
+- code: document.not_found
+  applies_to: ["*"]
+  fix: "No document has this key. Query the collection to find the right key."
+  steps:
+    - tool: arango_query
+      why: "Lists keys present in the collection, to find the right one."
+
+- code: document.conflict
+  applies_to: ["*"]
+  fix: "The document changed or already exists. Read its current state, then update it instead of rewriting it."
+  steps:
+    - tool: arango_query
+      why: "Reads the current stored state of the document."
+    - tool: arango_update
+      why: "Applies the change to the existing document instead of rewriting it."
+
+- code: document.invalid_references
+  applies_to: ["*"]
+  fix: "A referenced document does not exist. Query for valid ids, or insert the referenced document first."
+  steps:
+    - tool: arango_query
+      why: "Lists valid document ids to reference."
+    - tool: arango_insert
+      why: "Creates the referenced document first when it is missing."
+
+- code: aql.invalid
+  applies_to: ["*"]
+  fix: "The query was rejected. Validate it without running it, check collection names, or build simple filters with the builder."
+  steps:
+    - tool: arango_explain_query
+      why: "Validates the query without running it and reports the error position."
+    - tool: arango_list_collections
+      why: "Confirms the collection names used in the query."
+    - tool: arango_query_builder
+      why: "Builds a simple filter query so hand-written AQL is not needed."
+
+- code: graph.not_found
+  applies_to: ["*"]
+  fix: "The graph does not exist. List graphs for the right name, or create it."
+  steps:
+    - tool: arango_list_graphs
+      why: "Shows existing graphs, to find the right name."
+    - tool: arango_create_graph
+      why: "Creates the graph when it should exist."
+
+- code: graph.member_missing
+  applies_to: ["*"]
+  fix: "A collection is not part of this graph. Check the graph definition, then add the collection as a vertex collection or in an edge definition."
+  steps:
+    - tool: arango_list_graphs
+      why: "Shows the graph definition and which collections it contains."
+    - tool: arango_add_vertex_collection
+      why: "Adds the collection to the graph as a vertex collection."
+    - tool: arango_add_edge_definition
+      why: "Adds the collection through an edge definition."
+
+- code: index.not_found
+  applies_to: ["*"]
+  fix: "The index does not exist. List the collection's indexes for the right id or name."
+  steps:
+    - tool: arango_list_indexes
+      why: "Shows the collection indexes with their ids and names."
+
+- code: schema.not_found
+  applies_to: ["*"]
+  fix: "No schema is defined with this name. Create it first."
+  steps:
+    - tool: arango_create_schema
+      why: "Defines the missing schema."
+
+- code: document.schema_violation
+  applies_to: ["*"]
+  fix: "The document does not match the stored schema. Correct the document to fit it, or replace the schema if it is outdated, then check again."
+  steps:
+    - tool: arango_create_schema
+      why: "Replaces or adjusts the stored schema when the schema is what is wrong."
+    - tool: arango_validate_document
+      why: "Re-checks the corrected document against the schema."
+
+- code: server.component_unavailable
+  applies_to: ["*"]
+  fix: "A server component is unavailable. No tool call can fix this; report it to the user."
+  steps: []
+  escalate: true

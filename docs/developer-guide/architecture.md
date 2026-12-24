@@ -74,7 +74,7 @@ The mcp-arangodb-async server is a production-ready MCP server that exposes Aran
 │                      Tool Layer                                  │
 │  ┌──────────────────────────────────────────────────────────┐   │
 │  │  Tool Registry (TOOL_REGISTRY)                            │   │
-│  │  • 46 registered tools                                    │   │
+│  │  • 38 registered tools                                    │   │
 │  │  • Metadata: name, description, Pydantic model            │   │
 │  │  • Handler function reference                             │   │
 │  └──────────────────────────────────────────────────────────┘   │
@@ -214,21 +214,30 @@ def handle_arango_query(db: StandardDatabase, args: Dict[str, Any]):
 ```
 
 **Error Handling Decorator:**
+
+`handle_errors` lives in `error_handling.py`. `register_tool` applies it to every registered handler, idempotently, so no tool can bypass it. It turns an exception into a dict:
+
 ```python
-def handle_errors(func):
-    """Centralized error handling for all tools."""
-    def wrapper(db, args=None):
-        try:
-            return func(db, args) if args else func(db)
-        except KeyError as e:
-            return {"error": "ValidationError", "message": str(e)}
-        except ArangoError as e:
-            return {"error": "DatabaseError", "message": str(e)}
-        except Exception as e:
-            logger.exception(f"Unexpected error in {func.__name__}")
-            return {"error": "InternalError", "message": str(e)}
-    return wrapper
+{
+    "error": "Database operation failed: ...",   # or "Missing required parameter: ..." / "Operation failed: ..."
+    "type": "ArangoError",                        # or "KeyError" / the exception class
+    "code": "collection.not_found",               # from errors.classify_exception
+    "severity": "usage",
+    "code_chain": ["collection.not_found", "db.operation_failed", "internal.unexpected"],
+}
 ```
+
+---
+
+### 3a. Error Taxonomy and Recovery (`errors.py`, `recovery/`)
+
+**Responsibilities:**
+- `errors.py`: the 17 `ErrorCode` values, their severity (`usage`, `service`, `server`), the static parent chain, the exception classifier, and per-item helpers (`item_fields`, `coded_item`, `with_batch_severity`)
+- `recovery/recovery.yaml`: hand-authored recovery records (`fix`, `steps`, `escalate`) per code and tool, loaded and validated by `recovery/store.py`
+- `recovery/resolve.py`: pure lookup; the first record found along the code chain wins
+- `recovery/finalize.py`: at the tail of `call_tool`, adds `recovery` to any result that has a `code`, and `alert` plus `recovery.escalate` to service-severity results
+
+`entry.call_tool` then sends one error-level log notification per service-severity response. State is never kept between calls: the same code and tool always give the same recovery.
 
 ---
 
@@ -425,24 +434,27 @@ def create_http_app(mcp_server, cors_origins, stateless):
    ↓
 2. Exception occurs
    ↓
-3. @handle_errors decorator catches exception
+3. handle_errors (applied by register_tool) catches it
    ↓
-4. Determine error type:
-   ├─ KeyError → ValidationError
-   ├─ ArangoError → DatabaseError
-   └─ Exception → InternalError
+4. classify_exception picks the most specific ErrorCode
    ↓
-5. Format error response:
+5. Build response:
    {
-     "error": "ErrorType",
-     "message": "Error description",
-     "tool": "tool_name"
+     "error": "Message",
+     "type": "ExceptionClass",
+     "code": "...", "severity": "...", "code_chain": [...]
    }
    ↓
-6. Log error (with stack trace for InternalError)
+6. Log the error
    ↓
-7. Return error response to client
+7. call_tool: finalize() adds "recovery" (and "alert" for service severity)
+   ↓
+8. Service severity only: one error-level MCP log notification
+   ↓
+9. Return the JSON response to the client
 ```
+
+Batch handlers do not raise per item. They put `error`, `code` and `severity` on each failed item and `error_count` on the result; `with_batch_severity` sets a top-level `severity` when an item has a service code.
 
 ---
 
@@ -522,6 +534,7 @@ def create_http_app(mcp_server, cors_origins, stateless):
 | **HTTP Framework** | `starlette` | 0.27.0+ | ASGI web framework for HTTP transport |
 | **ASGI Server** | `uvicorn` | 0.23.0+ | Production ASGI server |
 | **Environment** | `python-dotenv` | 1.0+ | Environment variable loading |
+| **YAML** | `pyyaml` | 6.x | Config loading and the recovery store |
 
 ### Development Dependencies
 
@@ -546,5 +559,7 @@ def create_http_app(mcp_server, cors_origins, stateless):
 - [Low-Level MCP Rationale](low-level-mcp-rationale.md)
 - [HTTP Transport Implementation](http-transport.md)
 - [Tools Reference](../user-guide/tools-reference.md)
+- [Error Responses](../user-guide/tools-reference.md#error-responses)
+- [Companion skill: arangodb-tool-usage](../../skills/arangodb-tool-usage/SKILL.md)
 - [Environment Variables](../configuration/environment-variables.md)
 

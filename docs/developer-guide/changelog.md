@@ -15,34 +15,235 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Table of Contents
 
-1. [Version 0.5.4 (Current)](#version-054---2026-01-23)
-2. [Version 0.5.3](#version-053---2026-01-04)
-3. [Version 0.5.2](#version-052---2026-01-03)
-4. [Version 0.5.1](#version-051---2025-12-31)
-5. [Version 0.5.0](#version-050---2025-12-15)
-6. [Version 0.4.9](#version-049---2025-12-09)
-7. [Version 0.4.8](#version-048---2025-12-04)
-8. [Version 0.4.7](#version-047---2025-11-28)
-9. [Version 0.4.6](#version-046---2025-11-27)
-10. [Version 0.4.5](#version-045---2025-11-27)
-11. [Version 0.4.4](#version-044---2025-11-27)
-12. [Version 0.4.3](#version-043---2025-11-24)
-13. [Version 0.4.2](#version-042---2025-11-24)
-14. [Version 0.4.1](#version-041---2025-11-24)
-15. [Version 0.4.0](#version-040---2025-11-11)
-16. [Version 0.3.2](#version-032---2025-10-20)
-17. [Version 0.3.1](#version-031---2025-10-20)
-18. [Version 0.3.0](#version-030---2025-10-20)
-19. [Version 0.2.11](#version-0211---2025-10-20)
-20. [Version 0.2.10](#version-0210---2025-10-20)
-21. [Version 0.2.9](#version-029---2025-10-20)
-22. [Version 0.2.8](#version-028---2025-10-20)
-23. [Version 0.2.7](#version-027---2025-10-19)
-24. [Version 0.2.6](#version-026---2025-10-15)
-25. [Version 0.2.5](#version-025---2025-10-10)
-26. [Version 0.2.0-0.2.4](#version-020-024---2025-09-01-to-2025-10-01)
-27. [Version 0.1.x](#version-01x---2025-08-01)
-28. [Migration Guides](#migration-guides)
+1. [Version 0.6.0 (Unreleased)](#version-060---unreleased)
+2. [Version 0.5.4 (Current)](#version-054---2026-01-23)
+3. [Version 0.5.3](#version-053---2026-01-04)
+4. [Version 0.5.2](#version-052---2026-01-03)
+5. [Version 0.5.1](#version-051---2025-12-31)
+6. [Version 0.5.0](#version-050---2025-12-15)
+7. [Version 0.4.9](#version-049---2025-12-09)
+8. [Version 0.4.8](#version-048---2025-12-04)
+9. [Version 0.4.7](#version-047---2025-11-28)
+10. [Version 0.4.6](#version-046---2025-11-27)
+11. [Version 0.4.5](#version-045---2025-11-27)
+12. [Version 0.4.4](#version-044---2025-11-27)
+13. [Version 0.4.3](#version-043---2025-11-24)
+14. [Version 0.4.2](#version-042---2025-11-24)
+15. [Version 0.4.1](#version-041---2025-11-24)
+16. [Version 0.4.0](#version-040---2025-11-11)
+17. [Version 0.3.2](#version-032---2025-10-20)
+18. [Version 0.3.1](#version-031---2025-10-20)
+19. [Version 0.3.0](#version-030---2025-10-20)
+20. [Version 0.2.11](#version-0211---2025-10-20)
+21. [Version 0.2.10](#version-0210---2025-10-20)
+22. [Version 0.2.9](#version-029---2025-10-20)
+23. [Version 0.2.8](#version-028---2025-10-20)
+24. [Version 0.2.7](#version-027---2025-10-19)
+25. [Version 0.2.6](#version-026---2025-10-15)
+26. [Version 0.2.5](#version-025---2025-10-10)
+27. [Version 0.2.0-0.2.4](#version-020-024---2025-09-01-to-2025-10-01)
+28. [Version 0.1.x](#version-01x---2025-08-01)
+29. [Migration Guides](#migration-guides)
+
+---
+
+## [0.6.0] - Unreleased
+
+**Unreleased** — target release v0.6.0
+
+### Removed
+
+⚠️ **BREAKING: Workflow, tool-category, tool-search and usage-stats tools (8 tools removed)**
+- The registry goes from 46 tools (v0.5.4) to **38**, measured as
+  `len(TOOL_REGISTRY)` after importing `mcp_arangodb_async.handlers`. No tool is
+  added net.
+- Rationale: the tool list is now static. Every tool is advertised upfront by
+  `tools/list` and the client decides what to do with it. This follows the
+  2026-07-28 MCP specification revision, under which `tools/list` must not vary
+  per connection or as a side effect of other requests, so runtime tool
+  load/unload cannot be offered. The workflow and stage tools had also only
+  reported which tools *would* be active, never changing the advertised set.
+- **Tools removed** (diff of tool-name constants, v0.5.4 against this branch):
+  - `arango_search_tools`
+  - `arango_list_tools_by_category`
+  - `arango_switch_workflow`
+  - `arango_get_active_workflow`
+  - `arango_list_workflows`
+  - `arango_advance_workflow_stage`
+  - `arango_get_tool_usage_stats`
+  - `arango_unload_tools`
+- `arango_load_tools` was never in a release. A per-session search/load/unload
+  trio was implemented during the 0.6.0 development cycle and then removed
+  again before release, so it does not appear in the list above except where it
+  replaced the v0.5.4 stubs of `arango_search_tools` and `arango_unload_tools`.
+- **Supporting code removed** (sole consumers were the tools above):
+  - Tool-name constants in `mcp_arangodb_async/tools.py`
+  - Pydantic argument models in `mcp_arangodb_async/models.py`
+    (`SearchToolsArgs`, `ListToolsByCategoryArgs`, `SwitchWorkflowArgs`,
+    `GetActiveWorkflowArgs`, `ListWorkflowsArgs`, `AdvanceWorkflowStageArgs`,
+    `GetToolUsageStatsArgs`, `UnloadToolsArgs`)
+  - Handlers plus the definition tables `TOOL_CATEGORIES`, `WORKFLOW_CONTEXTS`
+    and `WORKFLOW_STAGES`, and the `_get_session_context()` helper in
+    `mcp_arangodb_async/handlers.py`
+  - `SessionState` workflow, usage-tracking and per-session tool-set surface in
+    `mcp_arangodb_async/session_state.py`
+  - Per-call usage bookkeeping in `mcp_arangodb_async/entry.py`
+- **Retained:** `mcp_arangodb_async/session_state.py`, because the
+  focused-database state it also tracks is live multi-tenancy state used by
+  `arango_set_focused_database`, `arango_get_focused_database` and
+  `db_resolver.resolve_database()`.
+
+✅ **Documentation and Tests**
+- Deleted `docs/user-guide/mcp-design-patterns.md` — the guide documented only
+  the removed machinery — and removed every link to it
+- Deleted `tests/manual_test_mcp_design_patterns.py`
+- Removed `TestMCPDesignPatternHandlers` (`tests/test_handlers_unit.py`) and
+  `TestMCPDesignPatternToolsIntegration` (`tests/test_mcp_integration.py`)
+
+### Added
+
+✅ **Error codes, severity and recovery on every failure**
+- Every tool failure now carries three additive fields: `code` (one of 17
+  error codes, for example `collection.not_found`), `severity` (`usage`,
+  `service` or `server`) and `code_chain` (the code followed by its parents,
+  ending at `internal.unexpected`). Existing keys (`error`, `type`) are kept.
+- The 17 codes are defined in `mcp_arangodb_async/errors.py`
+  (`ErrorCode`). `document.schema_violation` is the 17th: it is the code
+  `arango_validate_document` already reported per problem, and it is now part
+  of the taxonomy.
+- Severity: `service` for `db.unavailable` and `db.access_denied`; `server` for
+  `server.component_unavailable` and `internal.unexpected`; `usage` for the
+  other 13.
+- Failures with a hand-authored recovery record also carry `recovery`:
+  `{"fix": "<advice>", "next_tools": [{"tool": "...", "why": "..."}], "escalate": true}`.
+  `escalate` is present only when the agent should report to the user.
+  `next_tools` only names registered tools. Records live in
+  `mcp_arangodb_async/recovery/recovery.yaml`. `db.operation_failed` and
+  `internal.unexpected` have no record, so they carry no `recovery`.
+- Service-severity failures also carry `alert` as the first key (one sentence:
+  stop and tell the user), and the server sends one error-level MCP log
+  notification (`notifications/message`) per such response. `isError` is not
+  changed.
+- A successful batch can carry a top-level `severity: "service"` and `alert`
+  with no `code` and no `recovery`, when at least one item failed with a
+  service code. Clients that read `severity` as a whole-call failure marker
+  should check for `code` as well.
+
+✅ **Per-item error codes**
+- `arango_bulk_insert`, `arango_bulk_update`, `arango_backup`,
+  `arango_backup_named_graphs` (missing graphs), `arango_restore_graph`,
+  `arango_validate_graph_integrity`, `arango_validate_references`,
+  `arango_validate_document` and `arango_database_status` now give each
+  failed item a `code` and `severity`.
+
+✅ **Canonical result keys (additive; no existing key renamed or retyped)**
+- `error_count` (integer): number of failures. Now on bulk insert/update,
+  backup, `arango_backup_named_graphs`, restore (top level and per file),
+  `arango_database_status` (`summary.error_count`) and the three validation
+  tools. Older keys (`errors`, `failed`, `invalid_count`) are kept.
+- `error` (string): failure message on every per-item record. Older `message`
+  in `arango_validate_document` is kept.
+- `code` and `severity` on every per-item record (see above).
+- `arango_validate_references`: `truncated` and `returned_count`.
+  `invalid_documents` is capped at 100 entries; `invalid_count` is the true
+  total.
+- `arango_backup`: `successful_collections` and `errors[]` (each entry has
+  `collection`, `path`, `error`, `code`, `severity`).
+- `arango_bulk_update`: `total_documents` and `success_rate`, as in
+  `arango_bulk_insert`.
+- `arango_restore_graph`: per-file `error_count` and `error_codes` (one code
+  per failed document, in failure order).
+- `arango_validate_document`: a valid document still returns exactly
+  `{"valid": true}`, so `error_count` is absent, not zero, on that path.
+
+✅ **Companion skill**
+- `skills/arangodb-tool-usage/SKILL.md` maps tasks to tools, gives call
+  sequences, and explains how to read a failed call (`code`, `recovery`,
+  `alert`).
+
+✅ **Regression Guard**
+- `TestRemovedWorkflowToolsAbsent` in `tests/test_mcp_integration.py` asserts
+  that the removed tool names (including the three search/load/unload names)
+  are absent from `TOOL_REGISTRY` and from `tools/list`, that the advertised
+  list equals the registry, and that the server does not advertise
+  `tools.listChanged`
+
+### Fixed
+
+⚠️ **BREAKING: One error shape for every tool exception**
+- `@handle_errors` used to reach only 8 of the 38 registered tools: on the
+  other 30 it sat above `@register_tool`, so the registry stored the raw
+  function and exceptions fell to `call_tool`'s generic handler.
+  `register_tool` now applies `handle_errors` itself, idempotently (moved to
+  `mcp_arangodb_async/error_handling.py`, still importable from `handlers`).
+- Wire change for those 30 tools when their handler raises: the response was
+  `{"error": "<message>", "tool": "<name>"}` and is now
+  `{"error": "Operation failed: <message>", "type": "<ExceptionClass>"}`
+  (`KeyError` → `"Missing required parameter: ..."`, `ArangoError` →
+  `"Database operation failed: ..."`). The `tool` key is no longer present.
+  Errors raised before dispatch (validation, database unavailable, unknown
+  tool) are unchanged.
+- Guarded by `tests/test_error_handling_coverage.py`.
+
+✅ **Tool Count Corrections (46 → 38)**
+- Every prose tool count was corrected to the measured value of 38:
+  `README.md`, `server.json`, `docs/index.md`,
+  `docs/user-guide/tools-reference.md`, `docs/user-guide/troubleshooting.md`,
+  `docs/getting-started/first-interaction.md`,
+  `docs/configuration/transport-configuration.md`,
+  `docs/developer-guide/architecture.md`,
+  `docs/developer-guide/low-level-mcp-rationale.md`
+- No hardcoded tool count remains in server code; the startup log lines in
+  `entry.py` and `tool_registry.py` report `len(TOOL_REGISTRY)`.
+
+### Known limitations
+
+- **Bulk counts can read clean when documents fail.** `arango_bulk_insert` and
+  `arango_bulk_update` use python-arango's `insert_many` / `update_many`,
+  which return per-document failures inside the result list instead of
+  raising. The handlers count that list as successes. A batch whose documents
+  all fail (for example unique-key conflicts) can therefore report
+  `inserted_count` equal to the total, `error_count: 0`, `success_rate: 1.0`
+  and no `code` or `severity`. `inserted_ids` is then shorter than the count.
+  Only a whole-batch exception is reported as an error. The behaviour predates
+  0.6.0; the fix changes existing counts and is tracked for 0.6.1. Check
+  `inserted_ids` against `total_documents` until then.
+- **Dead-service failures are slow.** When ArangoDB is unreachable, a call can
+  take roughly 18-30 s (connection timeouts) before the failure, `alert` and
+  log notification arrive.
+- **Log notifications are best effort.** Whether an MCP host displays
+  `notifications/message` log messages is unverified. The `alert` key in the
+  response is the dependable signal.
+- **Lazy-connect notification no longer echoes the config.** The old
+  lazy-connect log message included `ARANGO_URL` and `ARANGO_DB`; the new
+  service-failure notification carries only `alert`, `tool`, `code` and
+  `error`.
+- Some failures are still swallowed: `arango_backup` skips unknown requested
+  collections without an error, and `arango_validate_references` with
+  `fix_invalid` ignores a failing delete. Both were left unchanged in 0.6.0.
+
+### Technical Details
+
+- **Dependencies:** `pyyaml>=6,<7` is now declared explicitly in
+  `pyproject.toml` (the config loader and the recovery store import it).
+  `mcp>=1.18.0,<2` is unchanged.
+- **Tool Count:** 46 → 38 tools (4 multi-tenancy + 7 core + 4 indexing +
+  4 validation + 2 schema + 2 query + 7 graph basic + 5 graph advanced +
+  2 aliases + 1 health)
+- **Server capabilities:** `tools.listChanged` is not advertised; the server
+  never emits `notifications/tools/list_changed`.
+- **Files Deleted:** `docs/user-guide/mcp-design-patterns.md`,
+  `tests/manual_test_mcp_design_patterns.py`
+
+### Migration Notes
+
+Clients calling any of the 8 removed tools now receive an unknown-tool error.
+
+- Tool discovery: use the standard MCP `tools/list` request, which returns the
+  full registry with per-tool `inputSchema`. Filtering or scoping the set is the
+  client's job.
+- `MCP_COMPAT_TOOLSET` is removed: `tools/list` always returns the full registry,
+  independent of the process environment
 
 ---
 
