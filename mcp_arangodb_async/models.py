@@ -167,7 +167,10 @@ class ExplainQueryArgs(BaseModel):
 class ValidateReferencesArgs(BaseModel):
     collection: str
     reference_fields: List[str]
-    fix_invalid: bool = False
+    fix_invalid: bool = Field(
+        default=False,
+        description="If true, DELETES documents that have invalid references (destructive, irreversible). Default false: report only.",
+    )
     database: Optional[str] = Field(default=None, description="Database override")
 
 
@@ -181,7 +184,10 @@ class InsertWithValidationArgs(BaseModel):
 class BulkInsertArgs(BaseModel):
     collection: str
     documents: List[Dict[str, Any]]
-    validate_refs: bool = False
+    validate_refs: bool = Field(
+        default=False,
+        description="Currently a no-op: accepted but ignored; no reference validation is performed.",
+    )
     batch_size: int = 1000
     on_error: Literal["stop", "continue", "ignore"] = "stop"
     database: Optional[str] = Field(default=None, description="Database override")
@@ -451,74 +457,6 @@ class ArangoDatabaseStatusArgs(BaseModel):
     database: Optional[str] = Field(default=None, description="Database override")
 
 
-# Pattern 1: Progressive Tool Discovery
-class SearchToolsArgs(BaseModel):
-    """Arguments for arango_search_tools."""
-    keywords: List[str] = Field(
-        description="Keywords to search for in tool names and descriptions"
-    )
-    categories: Optional[List[str]] = Field(
-        default=None,
-        description="Filter by categories: core_data, indexing, validation, schema, query, graph_basic, graph_advanced, aliases, health"
-    )
-    detail_level: Literal["name", "summary", "full"] = Field(
-        default="summary",
-        description="Level of detail: 'name' (just names), 'summary' (names + descriptions), 'full' (complete schemas)"
-    )
-
-
-class ListToolsByCategoryArgs(BaseModel):
-    """Arguments for arango_list_tools_by_category."""
-    category: Optional[str] = Field(
-        default=None,
-        description="Category to filter by. If None, returns all categories with their tools."
-    )
-
-
-# Pattern 2: Workflow Switching
-class SwitchWorkflowArgs(BaseModel):
-    """Arguments for arango_switch_workflow."""
-    context: Literal[
-        "baseline", "data_analysis", "graph_modeling",
-        "bulk_operations", "schema_validation", "full"
-    ] = Field(
-        description="Workflow context to switch to"
-    )
-
-
-class GetActiveWorkflowArgs(BaseModel):
-    """Arguments for arango_get_active_workflow."""
-    pass
-
-
-class ListWorkflowsArgs(BaseModel):
-    """Arguments for arango_list_workflows."""
-    include_tools: bool = Field(
-        default=False,
-        description="Include tool lists for each context"
-    )
-
-
-# Pattern 3: Tool Unloading
-class AdvanceWorkflowStageArgs(BaseModel):
-    """Arguments for arango_advance_workflow_stage."""
-    stage: Literal["setup", "data_loading", "analysis", "cleanup"] = Field(
-        description="Workflow stage to advance to"
-    )
-
-
-class GetToolUsageStatsArgs(BaseModel):
-    """Arguments for arango_get_tool_usage_stats."""
-    pass
-
-
-class UnloadToolsArgs(BaseModel):
-    """Arguments for arango_unload_tools."""
-    tool_names: List[str] = Field(
-        description="List of tool names to unload from active context"
-    )
-
-
 # Multi-Tenancy Tools
 class SetFocusedDatabaseArgs(BaseModel):
     """Arguments for arango_set_focused_database."""
@@ -541,6 +479,3 @@ class ListAvailableDatabasesArgs(BaseModel):
 class GetDatabaseResolutionArgs(BaseModel):
     """Arguments for arango_get_database_resolution."""
     pass
-
-
-

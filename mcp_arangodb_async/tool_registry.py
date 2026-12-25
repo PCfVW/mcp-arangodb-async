@@ -36,6 +36,8 @@ from typing import Callable, Dict, Type
 from pydantic import BaseModel
 import logging
 
+from .error_handling import handle_errors
+
 logger = logging.getLogger(__name__)
 
 
@@ -88,7 +90,8 @@ def register_tool(
         model: Pydantic model for argument validation
         
     Returns:
-        Decorator function that registers the handler
+        Decorator function that registers the handler (wrapped once with
+        handle_errors) and returns the wrapped function
         
     Raises:
         ValueError: If a tool with the same name is already registered
@@ -103,6 +106,10 @@ def register_tool(
             return {"result": "..."}
     """
     def decorator(handler: Callable) -> Callable:
+        # Store the error-handled function (idempotent), so every tool takes
+        # the structured handle_errors path regardless of decorator order.
+        handler = handle_errors(handler)
+
         # Check for duplicate registration
         if name in TOOL_REGISTRY:
             existing = TOOL_REGISTRY[name]

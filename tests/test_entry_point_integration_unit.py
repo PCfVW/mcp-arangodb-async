@@ -34,7 +34,6 @@ class TestEntryPointIntegration:
         # Session should now exist
         assert self.session_state.has_session(session_id)
         assert self.session_state.get_focused_database(session_id) is None
-        assert self.session_state.get_active_workflow(session_id) == "baseline"
 
     def test_session_isolation_across_sessions(self):
         """Test that different sessions have isolated state."""
@@ -132,24 +131,6 @@ class TestEntryPointIntegration:
         
         assert session_id == "http-session-123"
 
-    def test_tool_usage_tracking(self):
-        """Test tool usage tracking in session state."""
-        session_id = "test-session"
-        self.session_state.initialize_session(session_id)
-        
-        # Track tool usage
-        self.session_state.track_tool_usage(session_id, "arango_query")
-        self.session_state.track_tool_usage(session_id, "arango_query")
-        self.session_state.track_tool_usage(session_id, "arango_insert")
-        
-        # Get stats
-        stats = self.session_state.get_tool_usage_stats(session_id)
-        
-        assert "arango_query" in stats
-        assert stats["arango_query"]["use_count"] == 2
-        assert "arango_insert" in stats
-        assert stats["arango_insert"]["use_count"] == 1
-
     def test_session_cleanup(self):
         """Test session cleanup on disconnect."""
         session_id = "test-session"
@@ -157,7 +138,6 @@ class TestEntryPointIntegration:
         
         # Set some state
         asyncio.run(self.session_state.set_focused_database(session_id, "production"))
-        self.session_state.track_tool_usage(session_id, "arango_query")
         
         # Verify state exists
         assert self.session_state.has_session(session_id)

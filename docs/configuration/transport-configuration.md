@@ -71,9 +71,6 @@ MCP_TRANSPORT=stdio
 # Connection timeout (default: 30.0 seconds)
 ARANGO_TIMEOUT_SEC=30.0
 
-# Toolset configuration (default: full)
-MCP_COMPAT_TOOLSET=full
-
 # Logging level (default: INFO)
 LOG_LEVEL=INFO
 ```
@@ -252,7 +249,7 @@ python -m mcp_arangodb_async
 ```
 INFO:mcp_arangodb_async:Starting MCP server (stdio transport)
 INFO:mcp_arangodb_async:Connected to ArangoDB: mcp_arangodb_test
-INFO:mcp_arangodb_async:Registered 46 tools
+INFO:mcp_arangodb_async.entry:Tool registry validated: 38 tools registered
 ```
 
 ---
@@ -287,9 +284,6 @@ MCP_HTTP_CORS_ORIGINS=*        # CORS origins (comma-separated)
 
 # Connection timeout
 ARANGO_TIMEOUT_SEC=30.0
-
-# Toolset configuration
-MCP_COMPAT_TOOLSET=full
 
 # Logging level
 LOG_LEVEL=INFO
@@ -432,7 +426,6 @@ docker compose --profile http --env-file .env up -d
 
 | Variable | Type | Default | Description |
 |----------|------|---------|-------------|
-| `MCP_COMPAT_TOOLSET` | string | `full` | Toolset: `baseline` (7 tools) or `full` (46 tools) |
 | `LOG_LEVEL` | string | `INFO` | Logging level: `DEBUG`, `INFO`, `WARNING`, `ERROR` |
 
 ---
@@ -828,7 +821,7 @@ services:
     environment:
       ARANGO_ROOT_PASSWORD: changeme
     ports:
-      - "8529:8529"
+      - "127.0.0.1:8529:8529"
     volumes:
       - arango_data:/var/lib/arangodb3
     healthcheck:
@@ -840,7 +833,7 @@ services:
   mcp-server:
     build: .
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       MCP_TRANSPORT: http
       MCP_HTTP_HOST: 0.0.0.0

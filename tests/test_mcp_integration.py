@@ -1,21 +1,11 @@
 """Integration tests for MCP server functionality."""
 
 import pytest
-import asyncio
 import json
 from unittest.mock import Mock, patch, AsyncMock, mock_open
 from mcp_arangodb_async.entry import server, _json_content
+from mcp_arangodb_async.tool_registry import TOOL_REGISTRY
 from mcp_arangodb_async.models import QueryArgs, InsertArgs, BackupArgs
-from mcp_arangodb_async.tools import (
-    ARANGO_SEARCH_TOOLS,
-    ARANGO_LIST_TOOLS_BY_CATEGORY,
-    ARANGO_SWITCH_WORKFLOW,
-    ARANGO_GET_ACTIVE_WORKFLOW,
-    ARANGO_LIST_WORKFLOWS,
-    ARANGO_ADVANCE_WORKFLOW_STAGE,
-    ARANGO_GET_TOOL_USAGE_STATS,
-    ARANGO_UNLOAD_TOOLS,
-)
 import mcp.types as types
 
 
@@ -44,7 +34,7 @@ class TestMCPIntegration:
         """Test MCP tool listing."""
         tools = await server._handlers["list_tools"]()
 
-        assert len(tools) == 7
+        assert len(tools) == len(TOOL_REGISTRY)
         tool_names = [tool.name for tool in tools]
 
         expected_tools = [
@@ -63,25 +53,24 @@ class TestMCPIntegration:
     @pytest.mark.asyncio
     async def test_list_tools_full_set(self):
         """Test MCP tool listing with full tool set including new graph management tools."""
-        with patch.dict('os.environ', {'MCP_COMPAT_TOOLSET': 'full'}):
-            tools = await server._handlers["list_tools"]()
+        tools = await server._handlers["list_tools"]()
 
-            tool_names = [tool.name for tool in tools]
+        tool_names = [tool.name for tool in tools]
 
-            # Test that new graph management tools are included
-            new_graph_tools = [
-                "arango_backup_graph",
-                "arango_restore_graph",
-                "arango_backup_named_graphs",
-                "arango_validate_graph_integrity",
-                "arango_graph_statistics"
-            ]
+        # Test that new graph management tools are included
+        new_graph_tools = [
+            "arango_backup_graph",
+            "arango_restore_graph",
+            "arango_backup_named_graphs",
+            "arango_validate_graph_integrity",
+            "arango_graph_statistics"
+        ]
 
-            for tool in new_graph_tools:
-                assert tool in tool_names, f"New graph tool {tool} not found in tool list"
+        for tool in new_graph_tools:
+            assert tool in tool_names, f"New graph tool {tool} not found in tool list"
 
-            # Verify we have significantly more tools now
-            assert len(tools) >= 24  # Original + new graph tools
+        # Verify we have significantly more tools now
+        assert len(tools) == len(TOOL_REGISTRY)
 
     @pytest.mark.asyncio
     async def test_call_tool_validation_error(self):
@@ -204,8 +193,14 @@ class TestMCPIntegration:
 
             assert len(result) == 1
             response_data = json.loads(result[0].text)
-            assert response_data["error"] == "Handler error"
-            assert response_data["tool"] == "arango_query"
+            # handle_errors is applied to every registered tool: structured
+            # error with exception type, no bare {error, tool} fallback.
+            # Additive: code/severity/code_chain are added, error/type unchanged.
+            assert {k: response_data[k] for k in ("error", "type")} == {
+                "error": "Operation failed: Handler error",
+                "type": "Exception",
+            }
+            assert response_data["code"] == "internal.unexpected"
 
     @pytest.mark.asyncio
     async def test_call_tool_backup_graph_success(self):
@@ -410,516 +405,78 @@ class TestServerLifespan:
         # Verify retry happened
         assert mock_db_manager.get_connection.call_count == 2
 
+class TestRemovedWorkflowToolsAbsent:
+    """Regression guard: the workflow and runtime-discovery tools stay removed.
 
-class TestMCPDesignPatternToolsIntegration:
-    """Integration tests for MCP Design Pattern tools through the MCP server."""
+    Cycle-002 removed the workflow, category and usage-stats tools. Cycle-003
+    restored per-session tool search/load/unload; cycle-005 removed them again
+    (PI decision 2026-11-02) because a tools/list that varies per connection
+    breaks the 2026-07-28 MCP spec revision. The tool list is static: every
+    tool is advertised upfront and the client decides what to do with it.
+    """
 
-    def setup_method(self):
-        """Set up test fixtures."""
-        self.mock_db = Mock()
-        self.mock_client = Mock()
+    REMOVED_TOOL_NAMES = [
+        "arango_list_tools_by_category",
+        "arango_switch_workflow",
+        "arango_get_active_workflow",
+        "arango_list_workflows",
+        "arango_advance_workflow_stage",
+        "arango_get_tool_usage_stats",
+        "arango_search_tools",
+        "arango_load_tools",
+        "arango_unload_tools",
+    ]
 
-    # ========================================================================
-    # Pattern 1: Progressive Tool Discovery
-    # ========================================================================
+    def test_removed_tools_not_in_registry(self):
+        """Removed tools must not be present in TOOL_REGISTRY."""
+        from mcp_arangodb_async.tool_registry import TOOL_REGISTRY
 
-    @pytest.mark.asyncio
-    async def test_search_tools_by_keywords(self):
-        """Test arango_search_tools through MCP server."""
-        with patch.object(server, 'request_context') as mock_ctx:
-            mock_ctx.lifespan_context = {"db": self.mock_db, "client": self.mock_client}
-
-            result = await server._handlers["call_tool"](
-                ARANGO_SEARCH_TOOLS,
-                {
-                    "keywords": ["query", "graph"],
-                    "categories": None,
-                    "detail_level": "summary"
-                }
-            )
-
-            assert len(result) == 1
-            response_data = json.loads(result[0].text)
-
-            assert "matches" in response_data
-            assert "total_matches" in response_data
-            assert "keywords" in response_data
-            assert response_data["keywords"] == ["query", "graph"]
-            assert response_data["detail_level"] == "summary"
-            assert response_data["total_matches"] > 0
+        for name in self.REMOVED_TOOL_NAMES:
+            assert name not in TOOL_REGISTRY, f"Removed tool {name} is still registered"
 
     @pytest.mark.asyncio
-    async def test_search_tools_with_category_filter(self):
-        """Test arango_search_tools with category filter."""
-        with patch.object(server, 'request_context') as mock_ctx:
-            mock_ctx.lifespan_context = {"db": self.mock_db, "client": self.mock_client}
+    async def test_removed_tools_not_advertised(self):
+        """Removed tools must not appear in the advertised full tool list."""
+        tools = await server._handlers["list_tools"]()
+        tool_names = [tool.name for tool in tools]
 
-            result = await server._handlers["call_tool"](
-                ARANGO_SEARCH_TOOLS,
-                {
-                    "keywords": ["insert"],
-                    "categories": ["core_data"],
-                    "detail_level": "name"
-                }
-            )
-
-            assert len(result) == 1
-            response_data = json.loads(result[0].text)
-
-            assert response_data["categories_searched"] == ["core_data"]
-            assert response_data["detail_level"] == "name"
+        for name in self.REMOVED_TOOL_NAMES:
+            assert name not in tool_names, f"Removed tool {name} is still advertised"
 
     @pytest.mark.asyncio
-    async def test_search_tools_full_detail(self):
-        """Test arango_search_tools with full detail level."""
-        with patch.object(server, 'request_context') as mock_ctx:
-            mock_ctx.lifespan_context = {"db": self.mock_db, "client": self.mock_client}
+    async def test_advertised_list_equals_registry(self):
+        """The full tool list is exactly the registry: static, no filtering."""
+        from mcp_arangodb_async.tool_registry import TOOL_REGISTRY
 
-            result = await server._handlers["call_tool"](
-                ARANGO_SEARCH_TOOLS,
-                {
-                    "keywords": ["query"],
-                    "categories": None,
-                    "detail_level": "full"
-                }
-            )
+        tools = await server._handlers["list_tools"]()
 
-            assert len(result) == 1
-            response_data = json.loads(result[0].text)
-
-            assert response_data["detail_level"] == "full"
-            # Verify at least one match has inputSchema
-            if response_data["total_matches"] > 0:
-                first_match = response_data["matches"][0]
-                assert "name" in first_match
-                assert "description" in first_match
-                assert "inputSchema" in first_match
+        assert [t.name for t in tools] == list(TOOL_REGISTRY)
 
     @pytest.mark.asyncio
-    async def test_list_tools_by_category_all(self):
-        """Test arango_list_tools_by_category for all categories."""
-        with patch.object(server, 'request_context') as mock_ctx:
-            mock_ctx.lifespan_context = {"db": self.mock_db, "client": self.mock_client}
-
-            result = await server._handlers["call_tool"](
-                ARANGO_LIST_TOOLS_BY_CATEGORY,
-                {"category": None}
-            )
-
-            assert len(result) == 1
-            response_data = json.loads(result[0].text)
-
-            assert "categories" in response_data
-            assert "total_tools" in response_data
-            assert len(response_data["categories"]) == 9  # 9 categories
-            assert "core_data" in response_data["categories"]
-            assert "graph_basic" in response_data["categories"]
-
-    @pytest.mark.asyncio
-    async def test_list_tools_by_category_single(self):
-        """Test arango_list_tools_by_category for single category."""
-        with patch.object(server, 'request_context') as mock_ctx:
-            mock_ctx.lifespan_context = {"db": self.mock_db, "client": self.mock_client}
-
-            result = await server._handlers["call_tool"](
-                ARANGO_LIST_TOOLS_BY_CATEGORY,
-                {"category": "core_data"}
-            )
-
-            assert len(result) == 1
-            response_data = json.loads(result[0].text)
-
-            assert response_data["category"] == "core_data"
-            assert "tools" in response_data
-            assert "tool_count" in response_data
-            assert response_data["tool_count"] > 0
-
-    @pytest.mark.asyncio
-    async def test_list_tools_by_category_invalid(self):
-        """Test arango_list_tools_by_category with invalid category."""
-        with patch.object(server, 'request_context') as mock_ctx:
-            mock_ctx.lifespan_context = {"db": self.mock_db, "client": self.mock_client}
-
-            result = await server._handlers["call_tool"](
-                ARANGO_LIST_TOOLS_BY_CATEGORY,
-                {"category": "invalid_category"}
-            )
-
-            assert len(result) == 1
-            response_data = json.loads(result[0].text)
-
-            assert "error" in response_data
-            assert "available_categories" in response_data
-
-    # ========================================================================
-    # Pattern 2: Context Switching
-    # ========================================================================
-
-    @pytest.mark.asyncio
-    async def test_list_workflows(self):
-        """Test arango_list_workflows through MCP server."""
-        with patch.object(server, 'request_context') as mock_ctx:
-            mock_ctx.lifespan_context = {"db": self.mock_db, "client": self.mock_client}
-
-            result = await server._handlers["call_tool"](
-                ARANGO_LIST_WORKFLOWS,
-                {"include_tools": False}
-            )
-
-            assert len(result) == 1
-            response_data = json.loads(result[0].text)
-
-            assert "contexts" in response_data
-            assert "total_contexts" in response_data
-            assert "active_context" in response_data
-            assert len(response_data["contexts"]) == 6  # 6 workflow contexts
-
-    @pytest.mark.asyncio
-    async def test_list_workflows_with_tools(self):
-        """Test arango_list_workflows with tool details."""
-        with patch.object(server, 'request_context') as mock_ctx:
-            mock_ctx.lifespan_context = {"db": self.mock_db, "client": self.mock_client}
-
-            result = await server._handlers["call_tool"](
-                ARANGO_LIST_WORKFLOWS,
-                {"include_tools": True}
-            )
-
-            assert len(result) == 1
-            response_data = json.loads(result[0].text)
-
-            assert len(response_data["contexts"]) == 6
-            # Verify each context includes tools list
-            for context_name, context_info in response_data["contexts"].items():
-                assert "description" in context_info
-                assert "tool_count" in context_info
-                assert "tools" in context_info
-
-    @pytest.mark.asyncio
-    async def test_switch_workflow_valid(self):
-        """Test arango_switch_workflow with valid context."""
-        with patch.object(server, 'request_context') as mock_ctx:
-            mock_ctx.lifespan_context = {"db": self.mock_db, "client": self.mock_client}
-
-            result = await server._handlers["call_tool"](
-                ARANGO_SWITCH_WORKFLOW,
-                {"context": "graph_modeling"}
-            )
-
-            assert len(result) == 1
-            response_data = json.loads(result[0].text)
-
-            assert "from_context" in response_data
-            assert "to_context" in response_data
-            assert response_data["to_context"] == "graph_modeling"
-            assert "description" in response_data
-            assert "tools_added" in response_data
-            assert "tools_removed" in response_data
-            assert "active_tools" in response_data
-
-    @pytest.mark.asyncio
-    async def test_switch_workflow_invalid(self):
-        """Test arango_switch_workflow with invalid context."""
-        with patch.object(server, 'request_context') as mock_ctx:
-            mock_ctx.lifespan_context = {"db": self.mock_db, "client": self.mock_client}
-
-            result = await server._handlers["call_tool"](
-                ARANGO_SWITCH_WORKFLOW,
-                {"context": "invalid_context"}
-            )
-
-            assert len(result) == 1
-            response_data = json.loads(result[0].text)
-
-            # Pydantic validation error occurs before handler is called
-            assert "error" in response_data
-            assert response_data["error"] == "ValidationError"
-
-    @pytest.mark.asyncio
-    async def test_get_active_workflow(self):
-        """Test arango_get_active_workflow through MCP server."""
-        from mcp_arangodb_async.session_state import SessionState
-
-        session_state = SessionState()
-        with patch.object(server, 'request_context') as mock_ctx:
-            mock_ctx.lifespan_context = {
-                "db": self.mock_db,
-                "client": self.mock_client,
-                "session_state": session_state
-            }
-
-            # First switch to a known context
-            await server._handlers["call_tool"](
-                ARANGO_SWITCH_WORKFLOW,
-                {"context": "bulk_operations"}
-            )
-
-            # Now get active workflow
-            result = await server._handlers["call_tool"](
-                ARANGO_GET_ACTIVE_WORKFLOW,
-                {}
-            )
-
-            assert len(result) == 1
-            response_data = json.loads(result[0].text)
-
-            assert "active_context" in response_data
-            assert response_data["active_context"] == "bulk_operations"
-            assert "description" in response_data
-            assert "tools" in response_data
-            assert "tool_count" in response_data
-
-    @pytest.mark.asyncio
-    async def test_workflow_switching_workflow(self):
-        """Test complete workflow switching workflow."""
-        from mcp_arangodb_async.session_state import SessionState
-
-        session_state = SessionState()
-        with patch.object(server, 'request_context') as mock_ctx:
-            mock_ctx.lifespan_context = {
-                "db": self.mock_db,
-                "client": self.mock_client,
-                "session_state": session_state
-            }
-
-            # Switch to data_analysis
-            result1 = await server._handlers["call_tool"](
-                ARANGO_SWITCH_WORKFLOW,
-                {"context": "data_analysis"}
-            )
-            data1 = json.loads(result1[0].text)
-            assert data1["to_context"] == "data_analysis"
-
-            # Switch to graph_modeling
-            result2 = await server._handlers["call_tool"](
-                ARANGO_SWITCH_WORKFLOW,
-                {"context": "graph_modeling"}
-            )
-            data2 = json.loads(result2[0].text)
-            assert data2["from_context"] == "data_analysis"
-            assert data2["to_context"] == "graph_modeling"
-
-            # Verify active workflow
-            result3 = await server._handlers["call_tool"](
-                ARANGO_GET_ACTIVE_WORKFLOW,
-                {}
-            )
-            data3 = json.loads(result3[0].text)
-            assert data3["active_context"] == "graph_modeling"
-
-    # ========================================================================
-    # Pattern 3: Tool Unloading
-    # ========================================================================
-
-    @pytest.mark.asyncio
-    async def test_advance_workflow_stage_valid(self):
-        """Test arango_advance_workflow_stage with valid stage."""
-        with patch.object(server, 'request_context') as mock_ctx:
-            mock_ctx.lifespan_context = {"db": self.mock_db, "client": self.mock_client}
-
-            result = await server._handlers["call_tool"](
-                ARANGO_ADVANCE_WORKFLOW_STAGE,
-                {"stage": "data_loading"}
-            )
-
-            assert len(result) == 1
-            response_data = json.loads(result[0].text)
-
-            assert "from_stage" in response_data
-            assert "to_stage" in response_data
-            assert response_data["to_stage"] == "data_loading"
-            assert "description" in response_data
-            assert "tools_unloaded" in response_data
-            assert "tools_loaded" in response_data
-            assert "active_tools" in response_data
-
-    @pytest.mark.asyncio
-    async def test_advance_workflow_stage_invalid(self):
-        """Test arango_advance_workflow_stage with invalid stage."""
-        with patch.object(server, 'request_context') as mock_ctx:
-            mock_ctx.lifespan_context = {"db": self.mock_db, "client": self.mock_client}
-
-            result = await server._handlers["call_tool"](
-                ARANGO_ADVANCE_WORKFLOW_STAGE,
-                {"stage": "invalid_stage"}
-            )
-
-            assert len(result) == 1
-            response_data = json.loads(result[0].text)
-
-            # Pydantic validation error occurs before handler is called
-            assert "error" in response_data
-            assert response_data["error"] == "ValidationError"
-
-    @pytest.mark.asyncio
-    async def test_workflow_stage_progression(self):
-        """Test complete workflow stage progression."""
-        from mcp_arangodb_async.session_state import SessionState
-
-        session_state = SessionState()
-        with patch.object(server, 'request_context') as mock_ctx:
-            mock_ctx.lifespan_context = {
-                "db": self.mock_db,
-                "client": self.mock_client,
-                "session_state": session_state
-            }
-
-            # Reset to setup stage
-            await server._handlers["call_tool"](
-                ARANGO_ADVANCE_WORKFLOW_STAGE,
-                {"stage": "setup"}
-            )
-
-            # Progress through stages
-            stages = ["data_loading", "analysis", "cleanup"]
-            previous_stage = "setup"
-
-            for stage in stages:
-                result = await server._handlers["call_tool"](
-                    ARANGO_ADVANCE_WORKFLOW_STAGE,
-                    {"stage": stage}
-                )
-
-                data = json.loads(result[0].text)
-                assert data["from_stage"] == previous_stage
-                assert data["to_stage"] == stage
-                previous_stage = stage
-
-    @pytest.mark.asyncio
-    async def test_get_tool_usage_stats(self):
-        """Test arango_get_tool_usage_stats through MCP server."""
-        with patch.object(server, 'request_context') as mock_ctx:
-            mock_ctx.lifespan_context = {"db": self.mock_db, "client": self.mock_client}
-
-            result = await server._handlers["call_tool"](
-                ARANGO_GET_TOOL_USAGE_STATS,
-                {}
-            )
-
-            assert len(result) == 1
-            response_data = json.loads(result[0].text)
-
-            assert "current_stage" in response_data
-            assert "tool_usage" in response_data
-            assert "total_tools_used" in response_data
-            assert "active_stage_tools" in response_data
-
-    @pytest.mark.asyncio
-    async def test_unload_tools_valid(self):
-        """Test arango_unload_tools with valid tool names."""
-        with patch.object(server, 'request_context') as mock_ctx:
-            mock_ctx.lifespan_context = {"db": self.mock_db, "client": self.mock_client}
-
-            result = await server._handlers["call_tool"](
-                ARANGO_UNLOAD_TOOLS,
-                {"tool_names": ["arango_query", "arango_insert"]}
-            )
-
-            assert len(result) == 1
-            response_data = json.loads(result[0].text)
-
-            assert "unloaded" in response_data
-            assert "not_found" in response_data
-            assert "total_unloaded" in response_data
-            assert "arango_query" in response_data["unloaded"]
-            assert "arango_insert" in response_data["unloaded"]
-
-    @pytest.mark.asyncio
-    async def test_unload_tools_invalid(self):
-        """Test arango_unload_tools with invalid tool names."""
-        with patch.object(server, 'request_context') as mock_ctx:
-            mock_ctx.lifespan_context = {"db": self.mock_db, "client": self.mock_client}
-
-            result = await server._handlers["call_tool"](
-                ARANGO_UNLOAD_TOOLS,
-                {"tool_names": ["invalid_tool_1", "invalid_tool_2"]}
-            )
-
-            assert len(result) == 1
-            response_data = json.loads(result[0].text)
-
-            assert len(response_data["not_found"]) == 2
-            assert response_data["total_unloaded"] == 0
-
-    # ========================================================================
-    # End-to-End Workflow Testing
-    # ========================================================================
-
-    @pytest.mark.asyncio
-    async def test_complete_mcp_design_pattern_workflow(self):
-        """Test realistic workflow combining all three patterns."""
-        from mcp_arangodb_async.session_state import SessionState
-
-        session_state = SessionState()
-        with patch.object(server, 'request_context') as mock_ctx:
-            mock_ctx.lifespan_context = {
-                "db": self.mock_db,
-                "client": self.mock_client,
-                "session_state": session_state
-            }
-
-            # Step 1: Search for tools (Pattern 1)
-            search_result = await server._handlers["call_tool"](
-                ARANGO_SEARCH_TOOLS,
-                {
-                    "keywords": ["graph"],
-                    "categories": ["graph_basic"],
-                    "detail_level": "summary"
-                }
-            )
-            search_data = json.loads(search_result[0].text)
-            assert search_data["total_matches"] > 0
-
-            # Step 2: Switch to graph_modeling workflow (Pattern 2)
-            switch_result = await server._handlers["call_tool"](
-                ARANGO_SWITCH_WORKFLOW,
-                {"context": "graph_modeling"}
-            )
-            switch_data = json.loads(switch_result[0].text)
-            assert switch_data["to_context"] == "graph_modeling"
-
-            # Step 3: Advance to setup stage (Pattern 3)
-            stage_result = await server._handlers["call_tool"](
-                ARANGO_ADVANCE_WORKFLOW_STAGE,
-                {"stage": "setup"}
-            )
-            stage_data = json.loads(stage_result[0].text)
-            assert stage_data["to_stage"] == "setup"
-
-            # Step 4: Verify active workflow
-            workflow_result = await server._handlers["call_tool"](
-                ARANGO_GET_ACTIVE_WORKFLOW,
-                {}
-            )
-            workflow_data = json.loads(workflow_result[0].text)
-            assert workflow_data["active_context"] == "graph_modeling"
-
-            # Step 5: Get tool usage stats
-            stats_result = await server._handlers["call_tool"](
-                ARANGO_GET_TOOL_USAGE_STATS,
-                {}
-            )
-            stats_data = json.loads(stats_result[0].text)
-            assert stats_data["current_stage"] == "setup"
-
-    @pytest.mark.asyncio
-    async def test_mcp_design_pattern_tools_in_full_toolset(self):
-        """Verify all 9 MCP Design Pattern tools are available in full toolset."""
-        with patch.dict('os.environ', {'MCP_COMPAT_TOOLSET': 'full'}):
-            tools = await server._handlers["list_tools"]()
-            tool_names = [tool.name for tool in tools]
-
-            # Verify all 9 new tools are present
-            expected_tools = [
-                ARANGO_SEARCH_TOOLS,
-                ARANGO_LIST_TOOLS_BY_CATEGORY,
-                ARANGO_SWITCH_WORKFLOW,
-                ARANGO_GET_ACTIVE_WORKFLOW,
-                ARANGO_LIST_WORKFLOWS,
-                ARANGO_ADVANCE_WORKFLOW_STAGE,
-                ARANGO_GET_TOOL_USAGE_STATS,
-                ARANGO_UNLOAD_TOOLS,
-            ]
-
-            for tool in expected_tools:
-                assert tool in tool_names, f"MCP Design Pattern tool {tool} not found in tool list"
+    async def test_server_does_not_advertise_tools_list_changed(self):
+        """run_stdio must not advertise tools.listChanged.
+
+        The tool list is static, so the server must not claim it can change.
+        Asserted against what run_stdio actually passes to the SDK rather
+        than a NotificationOptions the test builds itself.
+        """
+        from contextlib import asynccontextmanager
+        from mcp_arangodb_async import entry
+
+        captured = {}
+
+        @asynccontextmanager
+        async def fake_stdio_server():
+            yield (Mock(), Mock())
+
+        async def fake_run(read_stream, write_stream, init_options):
+            captured["init_options"] = init_options
+
+        with patch.object(
+            entry.mcp.server.stdio, "stdio_server", fake_stdio_server
+        ), patch.object(entry.server, "run", fake_run):
+            await entry.run_stdio()
+
+        caps = captured["init_options"].capabilities
+        assert caps.tools is not None, "tools capability not advertised at all"
+        assert not caps.tools.listChanged

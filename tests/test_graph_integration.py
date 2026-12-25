@@ -5,6 +5,7 @@ import pytest
 from unittest.mock import Mock, patch, mock_open
 from mcp_arangodb_async import entry
 from mcp_arangodb_async.entry import server
+from mcp_arangodb_async.tool_registry import TOOL_REGISTRY
 
 
 class TestGraphManagementIntegration:
@@ -18,53 +19,50 @@ class TestGraphManagementIntegration:
     @pytest.mark.asyncio
     async def test_list_tools_includes_graph_management(self):
         """Test that new graph management tools appear in tool listings."""
-        # Set environment to get full tool set
-        with patch.dict('os.environ', {'MCP_COMPAT_TOOLSET': 'full'}):
-            tools = await server._handlers["list_tools"]()
-            
-            tool_names = [tool.name for tool in tools]
-            
-            # Verify all new graph management tools are present
-            expected_new_tools = [
-                "arango_backup_graph",
-                "arango_restore_graph", 
-                "arango_backup_named_graphs",
-                "arango_validate_graph_integrity",
-                "arango_graph_statistics"
-            ]
-            
-            for expected_tool in expected_new_tools:
-                assert expected_tool in tool_names, f"Tool {expected_tool} not found in tool list"
-            
-            # Verify tool count increased appropriately
-            assert len(tools) >= 24  # Original tools + 5 new graph tools
+        tools = await server._handlers["list_tools"]()
+        
+        tool_names = [tool.name for tool in tools]
+        
+        # Verify all new graph management tools are present
+        expected_new_tools = [
+            "arango_backup_graph",
+            "arango_restore_graph", 
+            "arango_backup_named_graphs",
+            "arango_validate_graph_integrity",
+            "arango_graph_statistics"
+        ]
+        
+        for expected_tool in expected_new_tools:
+            assert expected_tool in tool_names, f"Tool {expected_tool} not found in tool list"
+        
+        # Verify tool count increased appropriately
+        assert len(tools) == len(TOOL_REGISTRY)
 
     @pytest.mark.asyncio
     async def test_graph_tool_schemas_generation(self):
         """Test that JSON schemas are properly generated for new graph tools."""
-        with patch.dict('os.environ', {'MCP_COMPAT_TOOLSET': 'full'}):
-            tools = await server._handlers["list_tools"]()
-            
-            graph_tools = {tool.name: tool for tool in tools if tool.name.startswith("arango_") and "graph" in tool.name}
-            
-            # Test backup graph tool schema
-            backup_graph_tool = graph_tools.get("arango_backup_graph")
-            assert backup_graph_tool is not None
-            assert backup_graph_tool.inputSchema is not None
-            
-            schema = backup_graph_tool.inputSchema
-            assert "properties" in schema
-            assert "graph_name" in schema["properties"]
-            assert schema["properties"]["graph_name"]["type"] == "string"
-            assert "required" in schema
-            assert "graph_name" in schema["required"]
-            
-            # Test restore graph tool schema
-            restore_graph_tool = graph_tools.get("arango_restore_graph")
-            assert restore_graph_tool is not None
-            schema = restore_graph_tool.inputSchema
-            assert "inputDir" in schema["properties"]
-            assert "inputDir" in schema["required"]
+        tools = await server._handlers["list_tools"]()
+        
+        graph_tools = {tool.name: tool for tool in tools if tool.name.startswith("arango_") and "graph" in tool.name}
+        
+        # Test backup graph tool schema
+        backup_graph_tool = graph_tools.get("arango_backup_graph")
+        assert backup_graph_tool is not None
+        assert backup_graph_tool.inputSchema is not None
+        
+        schema = backup_graph_tool.inputSchema
+        assert "properties" in schema
+        assert "graph_name" in schema["properties"]
+        assert schema["properties"]["graph_name"]["type"] == "string"
+        assert "required" in schema
+        assert "graph_name" in schema["required"]
+        
+        # Test restore graph tool schema
+        restore_graph_tool = graph_tools.get("arango_restore_graph")
+        assert restore_graph_tool is not None
+        schema = restore_graph_tool.inputSchema
+        assert "inputDir" in schema["properties"]
+        assert "inputDir" in schema["required"]
 
     @pytest.mark.asyncio
     async def test_backup_graph_tool_success(self):

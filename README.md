@@ -25,8 +25,6 @@ A production-ready Model Context Protocol (MCP) server exposing advanced ArangoD
 
 📖 **Tools Reference:** [https://github.com/PCfVW/mcp-arango-async/blob/master/docs/user-guide/tools-reference.md](https://github.com/PCfVW/mcp-arango-async/blob/master/docs/user-guide/tools-reference.md)
 
-🎯 **MCP Design Patterns:** [https://github.com/PCfVW/mcp-arango-async/blob/master/docs/user-guide/mcp-design-patterns.md](https://github.com/PCfVW/mcp-arango-async/blob/master/docs/user-guide/mcp-design-patterns.md)
-
 📝 **Changelog:** [https://github.com/PCfVW/mcp-arango-async/blob/master/docs/developer-guide/changelog.md](https://github.com/PCfVW/mcp-arango-async/blob/master/docs/developer-guide/changelog.md)
 
 🐛 **Issues:** [https://github.com/PCfVW/mcp-arango-async/issues](https://github.com/PCfVW/mcp-arango-async/issues)
@@ -35,16 +33,15 @@ A production-ready Model Context Protocol (MCP) server exposing advanced ArangoD
 
 ## Features
 
-- ✅ **46 MCP Tools** - Complete ArangoDB operations (queries, collections, indexes, graphs)
+- ✅ **38 MCP Tools** - Complete ArangoDB operations (queries, collections, indexes, graphs)
 - ✅ **Multi-Tenancy** - Work with multiple databases, environment switching, cross-database operations
-- ✅ **MCP Design Patterns** - Progressive discovery, context switching, tool unloading (98.7% token savings)
 - ✅ **Graph Management** - Create, traverse, backup/restore named graphs
 - ✅ **Content Conversion** - JSON, Markdown, YAML, and Table formats
 - ✅ **Backup/Restore** - Collection and graph-level backup with validation
 - ✅ **Analytics** - Query profiling, explain plans, graph statistics
 - ✅ **Dual Transport** - stdio (desktop clients) and HTTP (web/containerized)
 - ✅ **Docker Support** - Run in Docker for isolation and reproducibility
-- ✅ **Production-Ready** - Retry logic, graceful degradation, comprehensive error handling
+- ✅ **Production-Ready** - Retry logic, graceful degradation, coded errors with recovery hints
 - ✅ **Type-Safe** - Pydantic validation for all tool arguments
 
 ---
@@ -55,10 +52,10 @@ A production-ready Model Context Protocol (MCP) server exposing advanced ArangoD
 ┌────────────────────┐      ┌─────────────────────┐       ┌──────────────────┐
 │   MCP Client       │      │  ArangoDB MCP       │       │   ArangoDB       │
 │ (Claude, Augment)  │─────▶│  Server (Python)    │─────▶│  (Docker)        │
-│                    │      │  • 46 Tools         │       │  • Multi-Model   │
+│                    │      │  • 38 Tools         │       │  • Multi-Model   │
 │                    │      │  • Multi-Tenancy    │       │  • Graph Engine  │
 │                    │      │  • Graph Mgmt       │       │  • AQL Engine    │
-│                    │      │  • MCP Patterns     │       │                  │
+│                    │      │  • Error Recovery   │       │                  │
 └────────────────────┘      └─────────────────────┘       └──────────────────┘
 ```
 
@@ -82,7 +79,7 @@ services:
     environment:
       ARANGO_ROOT_PASSWORD: ${ARANGO_ROOT_PASSWORD:-changeme}
     ports:
-      - "8529:8529"
+      - "127.0.0.1:8529:8529"
     volumes:
       - arangodb_data:/var/lib/arangodb3
       - arangodb_apps:/var/lib/arangodb3-apps
@@ -287,7 +284,7 @@ The assistant should successfully connect and list your collections.
 
 ## Available Tools
 
-The server exposes **46 MCP tools** organized into 11 categories:
+The server exposes **38 MCP tools** organized into 10 categories:
 
 ### Multi-Tenancy Tools (4 tools)
 - `arango_set_focused_database` - Set focused database for session
@@ -351,19 +348,11 @@ The server exposes **46 MCP tools** organized into 11 categories:
 - `arango_graph_traversal` - Alias for arango_traverse
 - `arango_add_vertex` - Alias for arango_insert
 
-### MCP Design Pattern Tools (8 tools)
-- `arango_search_tools` - Search for tools by keywords
-- `arango_list_tools_by_category` - List tools by category
-- `arango_switch_workflow` - Switch workflow context
-- `arango_get_active_workflow` - Get active workflow
-- `arango_list_workflows` - List all workflows
-- `arango_advance_workflow_stage` - Advance workflow stage
-- `arango_get_tool_usage_stats` - Get tool usage statistics
-- `arango_unload_tools` - Unload specific tools
+Failed calls return a `code`, a `severity` and, for most codes, a `recovery` object that names the tools to try next. Service failures also carry an `alert`. See [Error Responses](https://github.com/PCfVW/mcp-arango-async/blob/master/docs/user-guide/tools-reference.md#error-responses).
+
+A companion agent skill, [`skills/arangodb-tool-usage`](skills/arangodb-tool-usage/SKILL.md), maps tasks to tools and call sequences.
 
 📖 **Complete tools reference:** [https://github.com/PCfVW/mcp-arango-async/blob/master/docs/user-guide/tools-reference.md](https://github.com/PCfVW/mcp-arango-async/blob/master/docs/user-guide/tools-reference.md)
-
-📖 **MCP Design Patterns Guide:** [https://github.com/PCfVW/mcp-arango-async/blob/master/docs/user-guide/mcp-design-patterns.md](https://github.com/PCfVW/mcp-arango-async/blob/master/docs/user-guide/mcp-design-patterns.md)
 
 ---
 
@@ -451,9 +440,12 @@ maa health
 ```
 
 **Tool execution errors:**
+- Read `code`, `severity` and `recovery` in the response
 - Verify ArangoDB is healthy: `docker compose ps`
 - Check environment variables are set correctly
 - Review server logs for detailed error messages
+
+Known limitation (fix tracked for 0.6.1): `arango_bulk_insert` and `arango_bulk_update` count per-document failures that python-arango returns inline (for example unique-key conflicts) as successes, so `error_count` can read 0 when documents failed.
 
 📖 [Complete troubleshooting guide](https://github.com/PCfVW/mcp-arango-async/blob/master/docs/user-guide/troubleshooting.md)
 

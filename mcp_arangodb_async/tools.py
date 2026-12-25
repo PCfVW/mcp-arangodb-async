@@ -111,20 +111,6 @@ ARANGO_GRAPH_STATISTICS = "arango_graph_statistics"
 # Database Status Tool
 ARANGO_DATABASE_STATUS = "arango_database_status"
 
-# Pattern 1: Progressive Tool Discovery
-ARANGO_SEARCH_TOOLS = "arango_search_tools"
-ARANGO_LIST_TOOLS_BY_CATEGORY = "arango_list_tools_by_category"
-
-# Pattern 2: Workflow Switching
-ARANGO_SWITCH_WORKFLOW = "arango_switch_workflow"
-ARANGO_GET_ACTIVE_WORKFLOW = "arango_get_active_workflow"
-ARANGO_LIST_WORKFLOWS = "arango_list_workflows"
-
-# Pattern 3: Tool Unloading
-ARANGO_ADVANCE_WORKFLOW_STAGE = "arango_advance_workflow_stage"
-ARANGO_GET_TOOL_USAGE_STATS = "arango_get_tool_usage_stats"
-ARANGO_UNLOAD_TOOLS = "arango_unload_tools"
-
 # Multi-Tenancy Tools
 ARANGO_SET_FOCUSED_DATABASE = "arango_set_focused_database"
 ARANGO_GET_FOCUSED_DATABASE = "arango_get_focused_database"
